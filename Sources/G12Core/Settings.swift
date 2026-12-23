@@ -12,6 +12,8 @@ public enum Action: Codable, Equatable, Hashable {
     /// Starts and ends drawing on a clear sheet above all apps.
     case drawOnScreen
     case ink(InkCommand)
+    /// While drawing on the screen: hold to open the wheel, release to choose.
+    case wheel
     case key(code: UInt16, flags: UInt64, label: String, name: String? = nil)
 }
 
@@ -76,7 +78,7 @@ public struct Settings: Codable, Equatable {
     }
     /// The buttons while drawing on the screen. They are the same above every app.
     public static let inkSet = ButtonSet(
-        penButtons: [.ink(.undo), .ink(.eraser)],
+        penButtons: [.ink(.undo), .wheel],
         tabletButtons: [.ink(.undo), .ink(.redo), .ink(.pen), .ink(.eraser), .ink(.marker), .ink(.fading), .ink(.red), .ink(.blue),
                         .ink(.thinner), .ink(.thicker), .ink(.clear), .drawOnScreen],
         holdButtons: [.none, .drawOnScreen, .straightLine, .none, .none, .none, .none, .none, .none, .fineArea, .none, .none])

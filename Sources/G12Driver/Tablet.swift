@@ -12,6 +12,7 @@ final class Tablet: @unchecked Sendable {
     var onGuide: (@Sendable (Guide) -> Void)?
     var onDrawing: (@Sendable (Bool) -> Void)?
     var onInk: (@Sendable (InkSheet, Double) -> Void)?
+    var onWheel: (@Sendable (Wheel?) -> Void)?
     var onNextScreen: (@Sendable () -> Void)?
 
     private let sink = SystemEvents()
@@ -37,6 +38,7 @@ final class Tablet: @unchecked Sendable {
         engine.onGuide = { [self] g in DispatchQueue.main.async { [self] in onGuide?(g) } }
         engine.onDrawing = { [self] on in DispatchQueue.main.async { [self] in onDrawing?(on) } }
         engine.onInk = { [self] s, t in DispatchQueue.main.async { [self] in onInk?(s, t) } }
+        engine.onWheel = { [self] w in DispatchQueue.main.async { [self] in onWheel?(w) } }
         sink.onNextScreen = { [self] in DispatchQueue.main.async { [self] in onNextScreen?() } }
         let thread = Thread { [self] in run() }
         thread.qualityOfService = .userInteractive
@@ -60,7 +62,7 @@ final class Tablet: @unchecked Sendable {
     }
 
     func stopDrawing() { perform { [self] in engine.stopDrawing() } }
-    func willSleep() { perform { [self] in engine.reset() } }
+    func willSleep() { perform { [self] in engine.disconnect() } }
     /// The tablet can lose its mode during sleep, so it gets the start command again.
     func didWake() { perform { [self] in Log.write("Mac woke up, \(devices.count) tablet interfaces"); gotData = false; devices.forEach { start($0) } } }
 
@@ -166,6 +168,12 @@ final class Tablet: @unchecked Sendable {
         if devices.isEmpty { total = PenMonitor() }
         devices.insert(d); gotData = false
         start(d); report()
+        // After a quick unplug and plug in, the tablet can miss the first command and stay silent.
+        for wait in [1.0, 3, 6] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [self] in
+                perform { [self] in if !gotData, devices.contains(d) { start(d, triesLeft: 0) } }
+            }
+        }
     }
 
     private func start(_ d: IOHIDDevice, triesLeft: Int = 3) {
@@ -183,7 +191,7 @@ final class Tablet: @unchecked Sendable {
     private func removed(_ d: IOHIDDevice) {
         devices.remove(d)
         Log.write("Tablet interface disconnected")
-        engine.reset(); setTimer(); summarize(); report()
+        engine.disconnect(); setTimer(); summarize(); report()
     }
 
     private func report() {

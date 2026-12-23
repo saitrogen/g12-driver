@@ -340,4 +340,4 @@ final class EngineInkTests: XCTestCase {
         for a in s.tabletButtons + s.holdButtons + s.penButtons { if case .key = a { XCTFail("\(a) would send a key") } }
     }
 }
-let everyAppAction: [Action] = [.none, .rightClick, .middleClick, .scrollUp, .scrollDown, .holdToScroll, .nextScreen, .straightLine, .fineArea, K(40, 0x100000), .ink(.undo)]
+let everyAppAction: [Action] = [.none, .rightClick, .middleClick, .scrollUp, .scrollDown, .holdToScroll, .nextScreen, .straightLine, .fineArea, K(40, 0x100000), .ink(.undo), .wheel, .ink(.circle)]

@@ -2,9 +2,12 @@ import CoreGraphics
 
 public enum InkCommand: String, Codable, CaseIterable, Hashable {
     case undo, redo, pen, eraser, marker, fading, red, blue, thinner, thicker, clear
+    case yellow, black, green, white
+    case thin, medium, thick, extraThick
+    case freehand, line, arrow, box, circle
 }
 public enum InkTool { case pen, marker, fading, eraser }
-public enum InkColor { case red, blue }
+public enum InkColor { case red, blue, green, yellow, black, white }
 
 public struct InkPoint: Equatable {
     public var at: CGPoint, pressure: Double
@@ -26,6 +29,11 @@ public struct InkSheet {
 
     public private(set) var strokes: [InkStroke] = []
     public private(set) var tool = InkTool.pen, color = InkColor.red
+    /// Each stroke becomes this shape. nil = freehand.
+    public private(set) var shape: InkShape?
+    /// The open stroke became a clean shape by holding still. It stays as it is until the pen lifts.
+    private var isSnapped = false
+    private var pressures = (sum: 0.0, count: 0.0), startedAt = CGPoint.zero
     public var width: Double { Self.steps[step] }
     private var step = 2, nextID = 0
     /// Lasting strokes before each step, and the ones that undo took back.
@@ -40,16 +48,34 @@ public struct InkSheet {
     public mutating func begin(at p: CGPoint, pressure: Double, time: Double) {
         end(time: time)
         if tool == .eraser { erasing = (p, lasting); erase(from: p, to: p); return }
-        nextID += 1
+        nextID += 1; pressures = (pressure, 1); startedAt = p
         strokes.append(InkStroke(id: nextID, tool: tool, color: color, width: width, points: [InkPoint(at: p, pressure: pressure)]))
     }
 
     public mutating func move(to p: CGPoint, pressure: Double) {
         if let e = erasing { erase(from: e.from, to: p); erasing?.from = p }
-        else if isOpen { strokes[strokes.count - 1].points.append(InkPoint(at: p, pressure: pressure)) }
+        else if isOpen, !isSnapped {
+            pressures.sum += pressure; pressures.count += 1
+            if let shape { replaceOpen(Shape.points(shape, from: startedAt, to: p)) }
+            else { strokes[strokes.count - 1].points.append(InkPoint(at: p, pressure: pressure)) }
+        }
+    }
+
+    /// The pen holds still at the end of a stroke: a rough line, arrow, box or circle becomes a clean one.
+    /// False = nothing changed.
+    @discardableResult public mutating func snap() -> Bool {
+        guard erasing == nil, isOpen, shape == nil, !isSnapped, let clean = Shape.recognize(strokes[strokes.count - 1].points.map(\.at)) else { return false }
+        replaceOpen(clean); isSnapped = true
+        return true
+    }
+
+    private mutating func replaceOpen(_ p: [CGPoint]) {
+        let pressure = pressures.sum / pressures.count
+        strokes[strokes.count - 1].points = p.map { InkPoint(at: $0, pressure: pressure) }
     }
 
     public mutating func end(time: Double) {
+        isSnapped = false
         if let e = erasing {
             erasing = nil
             if lasting != e.before { remember(e.before) }
@@ -69,17 +95,32 @@ public struct InkSheet {
             let before = lasting
             strokes = []
             if !before.isEmpty { remember(before) }
-        case .pen: tool = .pen
-        case .marker: tool = .marker
-        case .fading: tool = .fading
+        case .pen: tool = .pen; shape = nil
+        case .marker: tool = .marker; shape = nil
+        case .fading: tool = .fading; shape = nil
         case .eraser: tool = .eraser
-        case .red, .blue:
-            color = c == .red ? .red : .blue
-            if tool == .eraser { tool = .pen }
+        case .red: use(.red)
+        case .blue: use(.blue)
+        case .green: use(.green)
+        case .yellow: use(.yellow)
+        case .black: use(.black)
+        case .white: use(.white)
+        case .freehand: use(shape: nil)
+        case .line: use(shape: .line)
+        case .arrow: use(shape: .arrow)
+        case .box: use(shape: .box)
+        case .circle: use(shape: .circle)
+        case .thin: step = 0
+        case .medium: step = 2
+        case .thick: step = 4
+        case .extraThick: step = Self.steps.count - 1
         case .thinner: step = max(step - 1, 0)
         case .thicker: step = min(step + 1, Self.steps.count - 1)
         }
     }
+
+    private mutating func use(_ c: InkColor) { color = c; if tool == .eraser { tool = .pen } }
+    private mutating func use(shape s: InkShape?) { shape = s; if tool == .eraser { tool = .pen } }
 
     public mutating func tick(time: Double) {
         strokes = strokes.filter { opacity(of: $0, time: time) > 0 }
@@ -124,15 +165,27 @@ final class InkRouter: EventSink {
     var sheet = InkSheet(), time = 0.0
     var changed: () -> Void = {}
     private var lastPoint = CGPoint.zero
+    /// Where and since when the tip holds still. nil = no stroke, or this place was already tried.
+    private var still: (at: CGPoint, since: Double)?
+    static let snapTime = 0.5, snapDistance = 5.0
     init(app: EventSink) { self.app = app }
 
     func proximity(entering: Bool, at p: CGPoint) { app.proximity(entering: entering, at: p) }
     func move(to p: CGPoint, held: MouseButton?, pressure: Double, clicks: Int) {
         app.move(to: p, held: nil, pressure: 0, clicks: 0)
-        if held == .left { sheet.move(to: p, pressure: pressure); lastPoint = p; changed() }
+        guard held == .left else { return }
+        sheet.move(to: p, pressure: pressure); lastPoint = p; changed()
+        if still == nil || hypot(p.x - still!.at.x, p.y - still!.at.y) > Self.snapDistance { still = (p, time) }
+        checkSnap()
+    }
+    func checkSnap() {
+        guard let s = still, time - s.since >= Self.snapTime else { return }
+        still?.since = .infinity // one try for each place
+        if sheet.snap() { changed() }
     }
     func button(_ b: MouseButton, down: Bool, at p: CGPoint, pressure: Double, clicks: Int) {
         guard b == .left else { return }
+        still = down ? (p, time) : nil
         if down { sheet.begin(at: p, pressure: pressure, time: time) } else {
             if p != lastPoint { sheet.move(to: p, pressure: sheet.strokes.last?.points.last?.pressure ?? 0) }
             sheet.end(time: time)

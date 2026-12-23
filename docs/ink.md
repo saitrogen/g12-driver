@@ -6,9 +6,11 @@ Tests in `Tests/G12InkTests` come from this file and `docs/behavior.md` only, wi
 
 ```swift
 enum InkCommand: String, Codable, CaseIterable, Hashable {
-    case undo, redo, pen, eraser, marker, fading, red, blue, thinner, thicker, clear }
+    case undo, redo, pen, eraser, marker, fading, red, blue, thinner, thicker, clear,
+    yellow, black, green, white, thin, medium, thick, extraThick, freehand, line, arrow, box, circle }
 enum InkTool { case pen, marker, fading, eraser }
-enum InkColor { case red, blue }
+enum InkColor { case red, blue, green, yellow, black, white }
+enum InkShape { case line, arrow, box, circle }
 struct InkPoint: Equatable { var at: CGPoint; var pressure: Double; init(at:pressure:) }
 struct InkStroke: Equatable { let tool: InkTool; let color: InkColor; let width: Double
     var points: [InkPoint]; var endedAt: Double? }              // nil = still being drawn
@@ -19,6 +21,8 @@ struct InkSheet { init()
     mutating func begin(at: CGPoint, pressure: Double, time: Double)
     mutating func move(to: CGPoint, pressure: Double)
     mutating func end(time: Double)
+    var shape: InkShape? { get }                                // nil = freehand
+    mutating func snap() -> Bool                                // true = the open stroke became a clean shape
     mutating func perform(_: InkCommand, time: Double)
     mutating func tick(time: Double)                            // removes fading strokes that are gone
     func opacity(of: InkStroke, time: Double) -> Double }       // 0...1
@@ -26,16 +30,28 @@ struct InkSheet { init()
 // New cases of Action
 case drawOnScreen            // starts and ends drawing
 case ink(InkCommand)
+case wheel                   // hold = the wheel is open, release = choose
 
 // Engine
 var drawing: Bool { get }                    // changed by .drawOnScreen and by stopDrawing()
 var onDrawing: ((Bool) -> Void)?
 var onInk: ((InkSheet, Double) -> Void)?     // after each change, with the time
 func stopDrawing()
+func disconnect()                            // tablet unplugged or Mac asleep
+var onWheel: ((Wheel?) -> Void)?             // after each change. nil = closed
 
 // Settings
 static let inkSet: Settings.ButtonSet        // the buttons while drawing
 struct ButtonSet { var penButtons, tabletButtons, holdButtons: [Action] }
+
+struct Wheel: Equatable {                    // made by the engine only
+    struct Group { let title: String; let items: [Action] }
+    static let groups: [Group]
+    static let deadZone, inner, outer: Double        // screen points from the center: 24, 76, 150
+    static let showTime, dwellTime: Double           // seconds: 0.12, 0.25
+    static func angle(group: Int, item: Int? = nil) -> Double   // degrees clockwise from the top
+    let center: CGPoint; var isVisible, isOpen: Bool { get }
+    var group: Int? { get }; var item: Int? { get }; var action: Action? { get } }
 ```
 
 ## Required behavior
@@ -48,7 +64,7 @@ struct ButtonSet { var penButtons, tabletButtons, holdButtons: [Action] }
 5. `undo` takes back the last step (stroke, erase or clear). `redo` brings it back. A new step empties the redo list. Undo or redo with nothing to do changes nothing. Undo to the start, then redo to the end, gives the same sheet.
 6. `clear` removes all strokes in one undo step. On an empty sheet it is no step.
 7. Fading strokes stay fully visible while they are drawn, then fade to 0 within `fadeTime` and are removed by `tick`. They are never undo steps, and undo never brings one back. All other strokes always have opacity 1.
-8. `pen`, `marker`, `fading`, `eraser` choose the tool. `red`, `blue` choose the color; if the tool is the eraser, they also choose the pen. `thinner`, `thicker` change the width in steps and stay inside `widths`; enough steps reach both ends.
+8. `pen`, `marker`, `fading`, `eraser` choose the tool. The six colors choose the color; if the tool is the eraser, they also choose the pen. `thinner`, `thicker` change the width in steps and stay inside `widths`; enough steps reach both ends. `thin` is the smallest width and `extraThick` the largest; `medium` is the width of a new sheet; `thick` is between `medium` and `extraThick`.
 9. A command in the middle of a stroke ends that stroke first.
 
 **Engine**
@@ -57,6 +73,22 @@ struct ButtonSet { var penButtons, tabletButtons, holdButtons: [Action] }
 12. While drawing, buttons act from `Settings.inkSet`, not from the app's group. When it ends, the app's buttons are back. Changing `settings` (another app comes to the front) does not end it.
 13. Turning drawing on or off with the tip down: the stroke in progress ends where it is (in the app, or on the sheet). Nothing is drawn or clicked until the tip lifts and touches again. Keys and mouse buttons that are down are released.
 14. Straight line, fine writing and smoothing work on the sheet as they do in apps.
-15. Each time drawing starts, the sheet is empty. `stopDrawing()` and `reset()` end drawing. If the tip touches at that moment, nothing is clicked in the app until it lifts. A tap on the sheet and a tap in the app never make a double click together.
+15. Each time drawing starts, the sheet is empty. `stopDrawing()` and `reset()` end drawing. `disconnect()` does all that `reset()` does, but drawing stays on: the open stroke ends, and the sheet, tool, color, width and shape stay. If the tip touches at that moment, nothing is clicked in the app until it lifts. A tap on the sheet and a tap in the app never make a double click together.
 16. All rules in `docs/behavior.md` stay true, while drawing too.
 17. `inkSet` has 2 pen buttons, 12 tablet buttons and 12 hold actions. There is always a button that ends drawing.
+
+**Shapes**
+18. `line`, `arrow`, `box`, `circle` choose a shape, `freehand` none. If the tool is the eraser, they also choose the pen. `pen`, `marker`, `fading` go back to freehand. Colors and widths keep the shape.
+19. With a shape, the open stroke is always the clean shape between the first point and the pen, at one pressure. It is one undo step. `line` has 2 points. `arrow` starts at the first point, its second point is the tip, and it ends with a small head. `box` goes around the rectangle between the two points and ends where it began. `circle` is the closed ellipse inside that rectangle. Line and arrow within about 4° of level or upright become exact. A box with sides within 10% of each other becomes a square, a circle within 20% becomes round; then the far corner moves a little. Less than 4 points of movement gives one point.
+20. Hold to snap: when freehand is on and the pen holds still for 0.5 s with the tip down (it moves at most 5 points), a rough line, arrow (drawn in one stroke, head last, with one or two sides), box or circle becomes the clean shape. The stroke then stays the same until the tip lifts, and is one undo step. Without the hold, a stroke is never changed.
+21. A stroke that is no such shape, or whose corner-to-corner size is less than 30 points, stays as it was drawn: for example a spiral, a zigzag, a word, an S or a U. Boxes and ellipses must lie level. `snap()` without an open stroke, in an eraser movement, with a chosen shape or a second time returns false and changes nothing.
+
+**Wheel**
+22. While drawing, holding a button with `.wheel` (upper pen button in `inkSet`) opens the wheel around the pen, if the pen is near. Outside of drawing, `.wheel` does nothing. The pen does not need to touch. While the wheel is open, nothing is drawn; a stroke in progress ends when it opens. After it closes, a tip that touches must lift before it draws.
+23. `center` is the pen, but at least `outer` points away from each edge of the screen. If the pen starts more than `inner` points from that center, nothing is chosen before it came inside `inner`.
+24. Closer than `deadZone` there is no group and no item. Farther out, `group` is the one with the nearest `angle(group:)`. It opens (`isOpen`) when the pen goes out to `inner`, or stays in the group for `dwellTime`. While open, the group stays, in whatever direction the pen goes, until the pen is back in the dead zone.
+25. When open and at `inner` or farther, `item` is the one with the nearest `angle(group:item:)`, at most 15° away; else nil. The distance has no upper limit. A straight move in the direction `angle(group:)` always gives an item.
+26. Release: `action` is done once: an ink command, or `.drawOnScreen`, which ends drawing. Without an item, nothing happens. The time does not matter: a fast move and release before `isVisible` works the same.
+27. `isVisible` becomes true `showTime` after the press, by a report or a tick.
+28. When the pen leaves, the screen changes, drawing ends, or at `reset()` or `disconnect()`, the wheel closes and chooses nothing. `onWheel` ends with nil each time.
+29. `groups` are Color, Tool, Shape, Width, Edit. Each item is there once. All six colors, the four tools, freehand and the four shapes, four widths, undo, redo, clear and the end of drawing are there.

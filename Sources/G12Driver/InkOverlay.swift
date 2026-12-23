@@ -5,7 +5,8 @@ import G12Core
 @MainActor
 final class InkOverlay {
     private let panels = ScreenPanels<InkView>(level: .init(NSWindow.Level.statusBar.rawValue - 1)) // below the button names
-    private var sheet = InkSheet(), time = 0.0
+    private(set) var sheet = InkSheet()
+    private var time = 0.0
     /// Changes shown, how many were late, and the longest wait from the pen to the finished picture.
     private(set) var shown = 0, late = 0, longest = 0.0
     private static let lateAfter = 0.025
@@ -59,7 +60,7 @@ final class InkView: NSView {
 
     /// The part to draw again, in Core Graphics points. nil = everything (undo, erase, another tool).
     static func changed(_ old: InkSheet, _ new: InkSheet) -> CGRect? {
-        guard old.tool == new.tool, old.color == new.color else { return nil }
+        guard old.tool == new.tool, old.color == new.color, old.shape == new.shape else { return nil }
         func box(_ s: InkStroke, from i: Int = 0) -> CGRect {
             let reach = lineWidth(s, 1) / 2 + 3
             return s.points[max(i, 0)...].reduce(CGRect.null) { $0.union(CGRect(origin: $1.at, size: .zero)) }.insetBy(dx: -reach, dy: -reach)
@@ -68,13 +69,24 @@ final class InkView: NSView {
         var area = (old.strokes + new.strokes).filter { $0.tool == .fading }.reduce(CGRect.null) { $0.union(box($1)) }
         if let last = b.last, b.count == a.count + 1, last.endedAt == nil { area = area.union(box(last)) } // a new stroke
         else if a.count != b.count { return nil }
-        else if let x = a.last, let y = b.last, y.points.count != x.points.count { area = area.union(box(y, from: x.points.count - 1)) } // it grew
+        else if let x = a.last, let y = b.last, y.points != x.points {
+            let n = x.points.count
+            if y.points.count > n, y.points[n - 1] == x.points[n - 1], y.points[0] == x.points[0] { area = area.union(box(y, from: n - 1)) } // it grew
+            else { area = area.union(box(x)).union(box(y)) } // a clean shape
+        }
         return area
     }
 
     static func lineWidth(_ s: InkStroke, _ pressure: Double) -> Double { s.tool == .marker ? s.width * 5 : s.width * (0.4 + 1.1 * pressure) }
     static func color(_ c: InkColor) -> NSColor {
-        c == .red ? NSColor(srgbRed: 1, green: 0.2, blue: 0.2, alpha: 1) : NSColor(srgbRed: 0.1, green: 0.5, blue: 1, alpha: 1)
+        switch c {
+        case .red: NSColor(srgbRed: 1, green: 0.2, blue: 0.2, alpha: 1)
+        case .blue: NSColor(srgbRed: 0.1, green: 0.5, blue: 1, alpha: 1)
+        case .green: NSColor(srgbRed: 0.1, green: 0.72, blue: 0.3, alpha: 1)
+        case .yellow: NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1)
+        case .black: NSColor(srgbRed: 0.05, green: 0.05, blue: 0.05, alpha: 1)
+        case .white: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        }
     }
 
     override func draw(_ dirty: NSRect) {
@@ -124,7 +136,9 @@ final class InkView: NSView {
         Self.color(sheet.color).withAlphaComponent(0.9).setStroke()
         let frame = NSBezierPath(rect: area.insetBy(dx: 1.5, dy: 1.5)); frame.lineWidth = 3; frame.stroke()
         let tool = switch sheet.tool { case .pen: "Pen"; case .marker: "Marker"; case .fading: "Fading Ink"; case .eraser: "Eraser" }
-        let text = NSAttributedString(string: "Drawing: \(tool)", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
+        let shape = switch sheet.shape { case nil: ""; case .line: ", Line"; case .arrow: ", Arrow"; case .box: ", Box"; case .circle: ", Circle" }
+        let onLight = sheet.color == .white || sheet.color == .yellow
+        let text = NSAttributedString(string: "Drawing: \(tool)\(sheet.tool == .eraser ? "" : shape)", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: onLight ? NSColor.black : NSColor.white])
         let size = text.size(), box = NSRect(x: area.maxX - size.width - 32, y: area.maxY - size.height - 22, width: size.width + 20, height: size.height + 10)
         guard box.intersects(dirty) else { return }
         Self.color(sheet.color).setFill(); NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()

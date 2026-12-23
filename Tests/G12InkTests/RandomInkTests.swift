@@ -16,7 +16,7 @@ func shrink<T>(_ ops: [T], _ fails: ([T]) -> Bool) -> [T] {
 
 // MARK: Sheet against a simple model
 
-enum SheetOp { case begin(CGPoint, Double), move(CGPoint, Double), end, perform(InkCommand), wait(Double) }
+enum SheetOp { case begin(CGPoint, Double), move(CGPoint, Double), end, perform(InkCommand), wait(Double), snap }
 
 func segmentDistance(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Double {
     func cross(_ o: CGPoint, _ p: CGPoint, _ q: CGPoint) -> Double { (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x) }
@@ -31,9 +31,11 @@ func segmentDistance(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> 
 
 /// Whole lists as undo steps; fading ink is kept apart from them.
 struct Model {
-    struct Line { let n: Int; let tool: InkTool, color: InkColor, width: Double; var points: [InkPoint]; var ended: Double? }
+    struct Line { let n: Int; let tool: InkTool, color: InkColor, width: Double; var points: [InkPoint]; var ended: Double?; var shape: InkShape?
+        /// With a shape, `points` are only the first point and the pen.
+        var outline: [CGPoint] { shape.map { shapeOutline($0, points[0].at, points[points.count - 1].at) } ?? points.map(\.at) } }
     var ink: [Line] = [], fading: [Line] = [], undo: [[Line]] = [], redo: [[Line]] = []
-    var tool = InkTool.pen, color = InkColor.red, width = 0.0, time = 0.0, count = 0
+    var shape: InkShape?, tool = InkTool.pen, color = InkColor.red, width = 0.0, time = 0.0, count = 0
     var open: InkTool?, before: [Line] = [], eraserAt = CGPoint.zero
     /// The eraser radius is not in the specification. False when a hit or a miss is not clear.
     var clear = true
@@ -42,7 +44,10 @@ struct Model {
     mutating func touch(_ p: CGPoint) {
         func hit(_ l: Line) -> Bool {
             var d = Double.infinity
-            for i in l.points.indices { d = min(d, segmentDistance(eraserAt, p, l.points[max(0, i - 1)].at, l.points[i].at)) }
+            let o = l.outline
+            for i in o.indices { d = min(d, segmentDistance(eraserAt, p, o[max(0, i - 1)], o[i])) }
+            // The size of an arrow head is not in the specification.
+            if l.shape == .arrow, d > 0.5, segmentDistance(eraserAt, p, o[o.count - 1], o[o.count - 1]) < 90 { clear = false }
             if d > 0.5, d < 40 { clear = false }
             return d <= 0.5
         }
@@ -60,25 +65,31 @@ struct Model {
         switch op {
         case let .begin(p, pr):
             end(); open = tool; before = ink; count += 1
-            let l = Line(n: count, tool: tool, color: color, width: width, points: [InkPoint(at: p, pressure: pr)])
+            let l = Line(n: count, tool: tool, color: color, width: width, points: [InkPoint(at: p, pressure: pr)], shape: shape)
             if tool == .eraser { eraserAt = p; touch(p) } else if tool == .fading { fading.append(l) } else { ink.append(l) }
         case let .move(p, pr):
             guard let o = open else { return }
-            if o == .eraser { touch(p) } else if o == .fading { fading[fading.count - 1].points.append(InkPoint(at: p, pressure: pr)) } else { ink[ink.count - 1].points.append(InkPoint(at: p, pressure: pr)) }
+            if o == .eraser { touch(p); return }
+            func extend(_ l: inout Line) {
+                if let h = l.shape { l.points = [l.points[0], InkPoint(at: p, pressure: pr)]; if nearlyRound(h, l.points[0].at, p) { clear = false } } else { l.points.append(InkPoint(at: p, pressure: pr)) }
+            }
+            if o == .fading { extend(&fading[fading.count - 1]) } else { extend(&ink[ink.count - 1]) }
         case .end: end()
+        case .snap: if let o = open, o != .eraser, shape == nil { clear = false }     // see ShapeTests
         case let .wait(s): time += s; fading.removeAll { $0.ended.map { time - $0 >= InkSheet.fadeTime } ?? false }
         case let .perform(c):
             end()
             switch c {
             case .undo: if let l = undo.popLast() { redo.append(ink); ink = l }
             case .redo: if let l = redo.popLast() { undo.append(ink); ink = l }
-            case .pen: tool = .pen
+            case .pen: tool = .pen; shape = nil
             case .eraser: tool = .eraser
-            case .marker: tool = .marker
-            case .fading: tool = .fading
-            case .red: color = .red; if tool == .eraser { tool = .pen }
-            case .blue: color = .blue; if tool == .eraser { tool = .pen }
-            case .thinner, .thicker: break
+            case .marker: tool = .marker; shape = nil
+            case .fading: tool = .fading; shape = nil
+            case .red, .blue, .green, .yellow, .black, .white:
+                color = [.red: .red, .blue: .blue, .green: .green, .yellow: .yellow, .black: .black, .white: .white][c]!; if tool == .eraser { tool = .pen }
+            case .freehand, .line, .arrow, .box, .circle: shape = [.line: .line, .arrow: .arrow, .box: .box, .circle: .circle][c]; if tool == .eraser { tool = .pen }
+            case .thinner, .thicker, .thin, .medium, .thick, .extraThick: break
             case .clear: if !ink.isEmpty { step(ink) }; ink = []; fading = []
             }
         }
@@ -94,23 +105,28 @@ final class RandomInkTests: XCTestCase {
             case let .begin(p, pr): s.begin(at: p, pressure: pr, time: m.time)
             case let .move(p, pr): s.move(to: p, pressure: pr)
             case .end: s.end(time: m.time)
+            case .snap: let old = s.strokes; if s.snap() || s.strokes != old { return "\(i): snap() changed something" }
             case let .wait(t): _ = t; s.tick(time: m.time)
             case let .perform(c):
                 let w = s.width; s.perform(c, time: m.time); m.width = s.width
-                if !InkSheet.widths.contains(s.width) || (c != .thinner && c != .thicker && w != s.width) { return "\(i): width \(s.width) after \(c)" }
+                if !InkSheet.widths.contains(s.width) || (![.thinner, .thicker, .thin, .medium, .thick, .extraThick].contains(c) && w != s.width) { return "\(i): width \(s.width) after \(c)" }
             }
             let v = m.visible
-            if s.tool != m.tool || s.color != m.color { return "\(i): tool \(s.tool) \(s.color), expected \(m.tool) \(m.color)" }
+            if s.tool != m.tool || s.color != m.color || s.shape != m.shape { return "\(i): tool \(s.tool) \(s.color) \(String(describing: s.shape)), expected \(m.tool) \(m.color) \(String(describing: m.shape))" }
             if s.strokes.count != v.count { return "\(i): \(s.strokes.count) strokes, expected \(v.count)" }
             for (a, b) in zip(s.strokes, v) {
-                if a.tool != b.tool || a.color != b.color || a.width != b.width || a.points != b.points || a.endedAt != b.ended { return "\(i): stroke \(a), expected \(b)" }
+                if a.tool != b.tool || a.color != b.color || a.width != b.width || (b.shape == nil && a.points != b.points) || a.endedAt != b.ended { return "\(i): stroke \(a), expected \(b)" }
+                if let h = b.shape, let e = shapeError(a, h, b.points[0].at, b.points[b.points.count - 1].at) { return "\(i): \(h): \(e)" }
                 let o = s.opacity(of: a, time: m.time)
                 if o < 0 || o > 1 || ((a.tool != .fading || a.endedAt == nil) && o != 1) { return "\(i): opacity \(o) of \(a)" }
             }
         }
         return nil
     }
-    func testI1to9_randomAgainstAModel() {
+    func testI1to9_randomAgainstAModel() { searchSheet(circles: true) }
+    /// Without the cause of testI19_circleWithTwoMoves, so that it does not hide others.
+    func testI1to9_randomWithoutCircles() { searchSheet(circles: false) }
+    private func searchSheet(circles: Bool) {
         var steps = 0, erased = 0
         for seed in 1...4000 as ClosedRange<UInt64> {
             var g = Gen(seed: seed), ops: [SheetOp] = [], m = Model()
@@ -122,12 +138,13 @@ final class RandomInkTests: XCTestCase {
                     case 0..<5: op = .begin(point(), Double(g.int(11)) / 10)
                     case 5..<10: op = .move(point(), Double(g.int(11)) / 10)
                     case 10..<13: op = .end
-                    case 13: op = .wait([0.1, 0.8, 1.6][g.int(3)])
+                    case 13: op = g.int(3) == 0 ? .snap : .wait([0.1, 0.8, 1.6][g.int(3)])
                     case 14: op = .perform(.undo)
                     case 15: op = .perform(.redo)
                     case 16: op = .perform([.eraser, .eraser, .fading, .pen][g.int(4)])
                     default: op = .perform(InkCommand.allCases[g.int(InkCommand.allCases.count)])
                     }
+                    if !circles, case .perform(.circle) = op { continue }
                     var t = m; t.apply(op)
                     if t.clear { if t.open == .eraser, t.ink.count < m.ink.count { erased += 1 }; m = t; ops.append(op); break }
                 }
@@ -143,7 +160,7 @@ final class RandomInkTests: XCTestCase {
 
     // MARK: Engine
 
-    enum Op { case pen(Int, Int, Int), button(Int), penButton(Int), wait(Double), stay(Double), reset, stop, settings(UInt64), screen(Bool), identifying(Bool) }
+    enum Op { case pen(Int, Int, Int), button(Int), penButton(Int), wait(Double), stay(Double), reset, stop, settings(UInt64), screen(Bool), identifying(Bool), disconnect, choose(Int, Int) }
 
     static func settings(_ seed: UInt64) -> Settings {
         var g = Gen(seed: seed), s = Settings()
@@ -166,11 +183,17 @@ final class RandomInkTests: XCTestCase {
                     out.append(.pen(x, y, touching ? 800 + g.int(640) : 1475 + g.int(120)))
                 }
             case 8..<13: out.append(.button(used[g.int(5)]))
-            case 13: out.append(.penButton(g.int(3)))
+            case 13:
+                if g.int(2) == 0 { out.append(.penButton(g.int(3))) }
+                else {      // a choice on the wheel, from about here
+                    x = 1500 + g.int(1000); y = 1500 + g.int(1000)
+                    out += [.pen(x, y, touching ? 1000 : hover), .penButton(2), .choose(g.int(5), g.int(11))]
+                    if g.int(5) > 0 { out += [.stay(0.05), .penButton(0), .stay(0.05)] }
+                }
             case 14: out.append(.wait([0.05, 0.11, 0.35][g.int(3)]))
             case 15: out.append(.stay([0.05, 0.28, 0.35][g.int(3)]))
             case 16:
-                if g.int(3) > 0 { out.append(.stop); continue }
+                if g.int(3) > 0 { out.append(g.int(2) == 0 ? .stop : .disconnect); continue }
                 if liftBeforeReset { touching = false; x = x < 2000 ? x + 1 : x - 1; out.append(.pen(x, y, hover)) }
                 out.append(.reset)
             case 17: out.append(.settings(g.next()))
@@ -180,7 +203,7 @@ final class RandomInkTests: XCTestCase {
         }
         return out
     }
-    static var switches = 0, inked = 0
+    static var switches = 0, inked = 0, opened = 0
     static func run(_ ops: [Op], log: ((String) -> Void)? = nil) -> String? {
         let r = Rig(); r.settles = false; var c = Checker(), screen = screenA, blocked = false, mark = 0, sheet = 0, on = false, tipDown = false, lastPen = -1.0, near = false, sent: [Int]?
         func remap() { r.engine.mapping = Mapping(settings: r.settings, screen: screen) }
@@ -196,7 +219,7 @@ final class RandomInkTests: XCTestCase {
             return touch
         }
         for op in ops + [.pen(1000, 1000, hover), .wait(0.4), .reset] {
-            let n = r.events.count, wasOn = r.engine.drawing, wasBlocked = blocked, before = r.strokes.count
+            let firstSheet = r.sheets.count, firstWheel = r.wheels.count, wheelWasOpen = r.wheel != nil, n = r.events.count, wasOn = r.engine.drawing, wasBlocked = blocked, before = r.strokes.count
             var newTouch = false
             switch op {
             case let .pen(x, y, raw):
@@ -211,15 +234,31 @@ r.report(x, y, raw: raw); newTouch = pen(x, y, raw, r.pen, at: r.t)
                 if r.t - lastPen > 0.1 { near = false; tipDown = false; blocked = false }
                 r.engine.reset(); near = false; blocked = tipDown
                 if r.engine.drawing || r.engine.inRange || r.guide != Guide() { return "I15 reset" }
+            case .disconnect:
+                if r.t - lastPen > 0.1 { near = false; tipDown = false; blocked = false }
+                let old = (r.ink.tool, r.ink.color, r.ink.width, r.ink.shape)
+                let line = r.guide.from != nil ? 1 : 0      // an open straight line comes to the sheet when it ends
+                r.engine.disconnect(); near = false; blocked = tipDown
+                if r.engine.drawing != wasOn { return "I15 disconnect changed drawing" }
+                if r.engine.inRange || r.guide != Guide() || r.wheel != nil || r.pressed.last ?? [] != [] { return "I15 disconnect leaves something" }
+                if wasOn, r.strokes.count != before + line || old != (r.ink.tool, r.ink.color, r.ink.width, r.ink.shape) { return "I15 disconnect changed the sheet" }
+                if r.strokes.contains(where: { $0.endedAt == nil }) { return "I15 an open stroke after disconnect" }
+            case let .choose(group, item):
+                newTouch = r.choose(group, item) { pen(r.x, r.y, r.raw, r.pen, at: r.t) }
             case .stop: r.engine.stopDrawing(); if r.engine.drawing { return "I15 stopDrawing" }
             case let .settings(s): r.settings = settings(s); r.engine.settings = r.settings; remap(); if r.engine.drawing != wasOn { return "I12 settings changed drawing" }
-            case let .screen(b): screen = b ? screenB : screenA; remap()
+            case let .screen(b): let old = screen; screen = b ? screenB : screenA; remap(); if old != screen, r.wheel != nil { return "I28 the wheel is open on a new screen" }
             case let .identifying(b): r.engine.identifying = b
             }
             log?("\(op)  drawing \(r.engine.drawing), strokes \(r.strokes.count)"); for e in r.events[n...] { log?("      \(e)") }
             if let e = c.feed(r.events, screens: [screenA, screenB]) { return e }
             if r.engine.inRange != c.near { return "R2 inRange" }
-            if case .reset = op, let e = c.stuck { return e }
+            switch op { case .reset, .disconnect: if let e = c.stuck { return e }; default: break }
+            // The wheel
+            if r.wheel != nil, !r.engine.drawing || !r.engine.inRange { return "I28 the wheel is open, drawing \(r.engine.drawing), pen near \(r.engine.inRange)" }
+            if r.wheel != nil, r.strokes.contains(where: { $0.endedAt == nil }) { return "I22 an open stroke while the wheel is open" }
+            if r.wheels[firstWheel...].contains(where: { $0 != nil }) { opened += 1 }
+            if wheelWasOpen || r.wheels.count > firstWheel, !newTouch { blocked = tipDown }
             // Rule 10
             let changed = mark < r.marks.count
             while mark < r.marks.count { if r.marks[mark].1 == on { return "I10 onDrawing(\(on)) twice" }; on = r.marks[mark].1; mark += 1; switches += 1 }
@@ -229,13 +268,13 @@ r.report(x, y, raw: raw); newTouch = pen(x, y, raw, r.pen, at: r.t)
             // Rule 13
             if changed, on, let e = c.stuck { return "I13 \(e)" }
             if wasBlocked, blocked, !changed {
-                if r.strokes.count > before { return "I13 a new stroke before the tip lifts" }
+                if r.sheets[firstSheet...].contains(where: { $0.0.strokes.contains { $0.endedAt == nil } }) { return "I13 a new stroke before the tip lifts" }
                 if let e = r.events[n...].first(where: { if case .button(.left, true, _, _, _) = $0 { true } else { false } }) { return "I13 \(e) before the tip lifts" }
             }
             if changed { blocked = tipDown && !newTouch }
             // The sheet
             if (changed && !newTouch) || !on, r.strokes.contains(where: { $0.endedAt == nil }) { return "I13 an open stroke when drawing changed" }
-            for (s, _) in r.sheets[sheet...] { for p in s.strokes.last?.points.suffix(2) ?? [] where !(0...1).contains(p.pressure) || ![screenA, screenB].contains(where: { $0.insetBy(dx: -0.001, dy: -0.001).contains(p.at) }) { return "R4 on the sheet: \(p)" } }
+            for (s, _) in r.sheets[sheet...] { for p in s.strokes.last?.points.suffix(s.shape == nil ? 2 : 60) ?? [] where !(0...1).contains(p.pressure) || ![screenA, screenB].contains(where: { $0.insetBy(dx: -0.001, dy: -0.001).contains(p.at) }) { return "R4 on the sheet: \(p)" } }
             sheet = r.sheets.count; if on, r.strokes.count > before { inked += 1 }
         }
         if let e = r.idleTick { return "R27 \(e)" }
@@ -255,7 +294,27 @@ r.report(x, y, raw: raw); newTouch = pen(x, y, raw, r.pen, at: r.t)
             let used = small.compactMap { if case let .settings(s) = $0 { Self.settings(s) } else { nil } }.map { s in [1, 2, 9, 11, 0].map { "\($0): \(s.tabletButtons[$0].title)/\(s.holdButtons[$0].title)" }.joined(separator: ", ") + " pen \(s.penButtons.map(\.title))" }
             XCTFail("seed \(seed): \(why ?? e)\n\(log)\(used)")
         }
-        print("engine failures by kind", found, "switches", Self.switches, "strokes", Self.inked)
+        print("engine failures by kind", found, "switches", Self.switches, "strokes", Self.inked, "wheel steps", Self.opened)
         XCTAssertGreaterThan(Self.switches, 1000); XCTAssertGreaterThan(Self.inked, 1000)
+    }
+}
+
+extension Rig {
+    /// Moves out to a group and to one of its items, a report each 6 ms. `each` is called after each report.
+    func choose(_ group: Int, _ item: Int, each: () -> Bool = { false }) -> Bool {
+        guard let w = wheel else { return false }
+        let m = engine.mapping, k = item % Wheel.groups[group].items.count
+        var touched = false
+        // The tablet point that is nearest to a screen point, found from three points of the (linear) mapping.
+        func go(_ angle: Double, _ distance: Double) {
+            let a = angle * .pi / 180, q = CGPoint(x: w.center.x + distance * sin(a), y: w.center.y - distance * cos(a))
+            let o = m.point(x: 2048, y: 2048), ex = m.point(x: 2348, y: 2048), ey = m.point(x: 2048, y: 2348)
+            let ax = (ex.x - o.x) / 300, ay = (ex.y - o.y) / 300, bx = (ey.x - o.x) / 300, by = (ey.y - o.y) / 300, det = ax * by - ay * bx
+            let dx = q.x - o.x, dy = q.y - o.y
+            report(min(4096, max(0, 2048 + Int(((dx * by - dy * bx) / det).rounded()))), min(4096, max(0, 2048 + Int(((dy * ax - dx * ay) / det).rounded()))))
+            if each() { touched = true }
+        }
+        go(Wheel.angle(group: group), 5); go(Wheel.angle(group: group), 50); go(Wheel.angle(group: group), 95); go(Wheel.angle(group: group, item: k), 110)
+        return touched
     }
 }

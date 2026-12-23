@@ -75,7 +75,7 @@ struct SettingsView: View {
             } footer: { Note("When you press a tablet button, its name appears for a moment at the bottom of the screen. To see all buttons, point at the pen icon in the menu bar. If the app hides the menu bar, as OpenBoard does, push the pointer against the top edge of the screen.") }
             Section {
                 LabeledContent("Draw on top of any app", value: "Hold row 1, right")
-            } footer: { Note("The pen then draws on a clear sheet, and the app below gets nothing from it. The tablet buttons become drawing tools. Press the bottom right button when you are done.") }
+            } footer: { Note("The pen then draws on a clear sheet, and the app below gets nothing from it. The tablet buttons become drawing tools. Hold the upper pen button to open the wheel: move to a group, then to an item, and release. Hold the pen still at the end of a rough line, arrow, box or circle to make it clean. Press the bottom right button when you are done.") }
             Section("Permissions") {
                 permission("Accessibility", model.trusted, "moves the cursor and presses keys")
                 permission("Input Monitoring", model.canRead, "reads the tablet")

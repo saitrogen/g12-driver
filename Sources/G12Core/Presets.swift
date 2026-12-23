@@ -130,6 +130,7 @@ extension Action {
         case .straightLine: "Straight Line"
         case .fineArea: "Fine Writing"
         case .drawOnScreen: "Draw on Screen"
+        case .wheel: "Wheel"
         case let .ink(c):
             switch c {
             case .undo: "Undo"
@@ -143,6 +144,19 @@ extension Action {
             case .thinner: "Thinner"
             case .thicker: "Thicker"
             case .clear: "Clear All"
+            case .yellow: "Yellow"
+            case .black: "Black"
+            case .green: "Green"
+            case .white: "White"
+            case .thin: "Thin"
+            case .medium: "Medium"
+            case .thick: "Thick"
+            case .extraThick: "Extra Thick"
+            case .freehand: "Freehand"
+            case .line: "Line"
+            case .arrow: "Arrow"
+            case .box: "Box"
+            case .circle: "Circle"
             }
         case let .key(_, _, label, name): name.flatMap { $0.isEmpty ? nil : $0 } ?? label
         }

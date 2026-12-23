@@ -45,7 +45,7 @@ public final class Engine {
         didSet {
             guard mapping.screen != oldValue.screen else { return }
             if last == nil { position = Self.middle(mapping.screen) }
-            release(); drawLine(at: lastTime); blockTip() // a stroke must not jump to the new screen
+            closeWheel(); release(); drawLine(at: lastTime); blockTip() // a stroke must not jump to the new screen
             fineAnchor = nil; guide.area = nil // fine writing starts again there
         }
     }
@@ -60,6 +60,8 @@ public final class Engine {
     public private(set) var drawing = false
     public var onDrawing: ((Bool) -> Void)?
     public var onInk: ((InkSheet, Double) -> Void)?
+    /// The wheel that is open now. nil = closed.
+    public var onWheel: ((Wheel?) -> Void)?
     private unowned let app: EventSink
     private let ink: InkRouter
     private var sink: EventSink { drawing ? ink : app }
@@ -87,6 +89,8 @@ public final class Engine {
     var fineSlot: Int?, fineAnchor: CGPoint?
     var straightSlot: Int?, linePressures: [Double] = []
     var smoother = Smoother()
+    var wheelSlot: Int?
+    var wheel: Wheel? { didSet { if wheel != oldValue { onWheel?(wheel) } } }
     var panSlot: Int?, panFrom: CGPoint?
     /// The tip must lift before it can click again (after a scroll or a screen change).
     var tipBlocked = false
@@ -112,7 +116,7 @@ public final class Engine {
 
         let isNewTouch = !touching && r.raw < Self.touch
         touching = r.raw < Self.touch || (touching && r.raw <= Self.lift)
-        if isNewTouch && held == nil && !tipBlocked && panSlot == nil && guide.from == nil {
+        if isNewTouch && held == nil && !tipBlocked && panSlot == nil && guide.from == nil && wheel == nil {
             for (slot, w) in oldestFirst where w.hold == .straightLine || w.hold == .fineArea || (w.hold == .drawOnScreen && !drawing) { startHold(slot, at: t) }
             tipBlocked = false // this touch is new, so it may draw
         }
@@ -129,6 +133,7 @@ public final class Engine {
             position = tipWasDown && tip ? smoother.next(target, at: t, amount: settings.smoothing) : target
         }
         if tipWasDown && !tip { release() }
+        wheel?.update(target, at: t)
         if r.penButton != penButton && t - penChanged >= Self.bounceTime {
             penChanged = t
             if penButton != 0 { end(slot: 100 + penButton) }
@@ -138,6 +143,11 @@ public final class Engine {
         if panSlot != nil {
             if let p = panFrom, p != target { sink.pan(dx: target.x - p.x, dy: target.y - p.y) }
             panFrom = target; tipBlocked = tip
+            return
+        }
+        if wheel != nil {
+            tipBlocked = tip
+            sink.move(to: position, held: nil, pressure: 0, clicks: 0)
             return
         }
         if !tip { tipBlocked = false }
@@ -158,22 +168,26 @@ public final class Engine {
         ink.time = t
         handleKeys(rawKeys, at: t)
         if drawing && ink.sheet.isFading { ink.sheet.tick(time: t); ink.changed() }
+        ink.checkSnap(); wheel?.update(penPoint, at: t)
         for (slot, w) in oldestFirst where t - w.since >= Self.holdTime { startHold(slot, at: t) }
         if t - lastSeen > Self.silence { leave(); touching = false; tipBlocked = false } // away = lifted
     }
 
-    /// Releases everything: tablet unplugged, driver paused or quit.
-    public func reset() {
+    /// Releases everything and ends drawing: driver paused or quit.
+    public func reset() { disconnect(); stopDrawing(); blockTip() }
+
+    /// Releases everything: tablet unplugged, or the Mac sleeps. What is on the sheet stays.
+    public func disconnect() {
         leave()
         keys = rawKeys; waiting = [:]
         for slot in pressed.keys.sorted() { end(slot: slot) }
-        stopDrawing()
         tipBlocked = touching // the rest of this stroke must not reach the app
         // `keys` and `last` stay: a button that is still down must not act again, and its release is not pen data.
     }
 
     private func leave() {
         guard inRange else { return }
+        closeWheel()
         if penButton != 0 { end(slot: 100 + penButton); penButton = 0 }
         penChanged = -1
         release()
@@ -238,7 +252,7 @@ public final class Engine {
 
     /// Everything that is down ends on its own side. The buttons stay "down" for `onPressed`, but do nothing more.
     private func setDrawing(_ on: Bool, by slot: Int?) {
-        release(); drawLine(at: lastTime)
+        closeWheel(); release(); drawLine(at: lastTime)
         for (s, a) in pressed.sorted(by: { $0.key < $1.key }) where s != slot { finish(a, slot: s); pressed[s] = Action.none }
         for s in waiting.keys where s != slot { pressed[s] = Action.none; waiting[s] = nil }
         blockTip()
@@ -251,6 +265,20 @@ public final class Engine {
 
     /// A tip that touches now must lift before it can click again.
     private func blockTip() { tipBlocked = touching }
+
+    // MARK: Wheel
+
+    private func closeWheel() { wheel = nil; wheelSlot = nil }
+
+    private func choose() {
+        let action = wheel?.action
+        closeWheel(); blockTip()
+        switch action {
+        case let .ink(c): ink.sheet.perform(c, time: ink.time); ink.changed()
+        case .drawOnScreen: stopDrawing()
+        default: break
+        }
+    }
 
     // MARK: Fine writing and straight lines
 
@@ -310,6 +338,10 @@ public final class Engine {
             release(); panSlot = slot; panFrom = nil
         case .drawOnScreen: setDrawing(!drawing, by: slot)
         case let .ink(c): if drawing { ink.sheet.perform(c, time: ink.time); ink.changed() }
+        case .wheel:
+            guard drawing, inRange, wheel == nil else { break }
+            release(); drawLine(at: time); blockTip()
+            wheelSlot = slot; wheel = Wheel(at: penPoint, in: mapping.screen, time: time)
         case .straightLine: if straightSlot == nil { straightSlot = slot }
         case .fineArea: if fineSlot == nil { fineSlot = slot; fineAnchor = nil }
         case .nextScreen: release(); drawLine(at: time); blockTip(); sink.nextScreen()
@@ -324,6 +356,7 @@ public final class Engine {
     private func finish(_ a: Action, slot: Int) {
         if case let .key(code, flags, _, _) = a { sink.key(code: code, flags: flags, down: false) }
         if a == .rightClick || a == .middleClick, heldBy == slot + 1 { release() }
+        if wheelSlot == slot { choose() }
         if straightSlot == slot { straightSlot = nil }
         if fineSlot == slot {
             // The pen point jumps back to the full screen, so a line must end first.

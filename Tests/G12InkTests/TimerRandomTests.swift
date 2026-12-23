@@ -32,6 +32,8 @@ final class TimerRandomTests: XCTestCase {
             case let .stay(s): r.stay(s); penOnly = true
             case .reset: r.engine.reset(); if check, r.engine.needsTick { return (r, "R27 needsTick after reset") }
             case .stop: r.engine.stopDrawing()
+            case .disconnect: r.engine.disconnect(); if check, r.engine.needsTick, !r.engine.drawing || !r.strokes.contains(where: { $0.tool == .fading }) { return (r, "R27 needsTick after disconnect") }
+            case let .choose(g, i): _ = r.choose(g, i)
             case let .settings(s): r.settings = RandomInkTests.settings(s); r.engine.settings = r.settings; remap()
             case let .screen(b): screen = b ? screenB : screenA; remap()
             case let .identifying(b): r.engine.identifying = b
@@ -73,7 +75,7 @@ final class TimerRandomTests: XCTestCase {
             let i = zip(a.events, b.events).enumerated().first { $1.0 != $1.1 }?.offset ?? min(a.events.count, b.events.count)
             return "R27 events differ at \(i): always \(a.events.dropFirst(i).prefix(2)), gated \(b.events.dropFirst(i).prefix(2))"
         }
-        if a.pressed != b.pressed || a.actions.map(\.1) != b.actions.map(\.1) || a.guides != b.guides || a.drawings != b.drawings { return "R27 callbacks differ" }
+        if a.pressed != b.pressed || a.actions.map(\.1) != b.actions.map(\.1) || a.guides != b.guides || a.drawings != b.drawings || a.wheels != b.wheels { return "R27 callbacks differ" }
         if a.sheets.count != b.sheets.count || zip(a.sheets, b.sheets).contains(where: { $0.0.strokes != $1.0.strokes }) { return "R27 sheets differ" }
         if a.engine.bounces != b.engine.bounces { return "R27 bounces differ" }
         return nil

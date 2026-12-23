@@ -30,6 +30,7 @@ final class Model: ObservableObject {
     private let hint = Hint()
     private let guides = GuideOverlay()
     private let ink = InkOverlay()
+    private let wheel = WheelOverlay()
     /// The pen draws on the clear sheet.
     @Published private(set) var drawing = false
     @Published private(set) var frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -41,7 +42,7 @@ final class Model: ObservableObject {
         let s = Self.load()
         settings = s
         tablet = Tablet(settings: s, mapping: Mapping(settings: s, screen: Self.bounds(s)))
-        tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c; self?.refresh() } }
+        tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c; self?.refresh(); if !c { self?.endDrawingIfGone() } } }
         tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f; self?.refresh() } }
         tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.pressed = p } }
         tablet.onAction = { [weak self] slot, a in
@@ -57,12 +58,13 @@ final class Model: ObservableObject {
                 self.drawing = on
                 if on { self.ink.start(on: Self.bounds(self.settings)) } else {
                     if self.ink.shown > 0 { Log.write(String(format: "Drawing on the screen: %d changes shown, %d late, longest wait %.0f ms", self.ink.shown, self.ink.late, self.ink.longest * 1000)) }
-                    self.ink.stop()
+                    self.ink.stop(); self.wheel.close()
                 }
                 self.apply()
             }
         }
         tablet.onInk = { [weak self] s, t in MainActor.assumeIsolated { if let self, self.drawing { self.ink.show(s, time: t) } } }
+        tablet.onWheel = { [weak self] w in MainActor.assumeIsolated { if let self { self.wheel.show(self.drawing ? w : nil, sheet: self.ink.sheet) } } }
         tablet.onNextScreen = { [weak self] in MainActor.assumeIsolated { self?.useNextScreen() } }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -138,6 +140,12 @@ final class Model: ObservableObject {
     func releaseEverything() {
         let all = settings.profiles.flatMap { ($0.penButtons + $0.tabletButtons + $0.holdButtons).compactMap { $0 } } + settings.penButtons + settings.tabletButtons + settings.holdButtons
         SystemEvents().releaseAll(keys: Set(all.compactMap { if case let .key(code, _, _, _) = $0 { code } else { nil } }))
+    }
+
+    /// The drawing stays when the cable is loose, but not for ever.
+    private func endDrawingIfGone() {
+        guard drawing else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in if let self, !self.connected { self.stopDrawing() } }
     }
 
     func stopDrawing() { tablet.stopDrawing() }

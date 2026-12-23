@@ -106,6 +106,8 @@ final class Rig {
     /// The place in `events` where drawing was turned on or off.
     var marks: [(Int, Bool)] = []
     var sheets: [(InkSheet, Double)] = []
+    var wheels: [Wheel?] = []
+    var wheel: Wheel? { wheels.last ?? nil }
     var ink: InkSheet { sheets.last?.0 ?? InkSheet() }
     var strokes: [InkStroke] { ink.strokes }
     var autoTick = true
@@ -135,9 +137,10 @@ final class Rig {
         engine.onAction = { [unowned self] in actions.append(($0, $1)) }
         engine.onDrawing = { [unowned self] in drawings.append($0); marks.append((rec.events.count, $0)) }
         engine.onInk = { [unowned self] in sheets.append(($0, $1)) }
+        engine.onWheel = { [unowned self] in wheels.append($0) }
         engine.onGuide = { [unowned self] in guides.append($0) }
     }
-    private var callbacks: [Int] { [rec.events.count, pressed.count, actions.count, guides.count, drawings.count, sheets.count] }
+    private var callbacks: [Int] { [rec.events.count, pressed.count, actions.count, guides.count, drawings.count, sheets.count, wheels.count] }
     var events: [Ev] { rec.events }
     var draws: [Ev] { rec.events.filter(\.isDraw) }
     var guide: Guide { guides.last ?? Guide() }
