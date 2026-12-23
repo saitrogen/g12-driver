@@ -1,0 +1,5 @@
+.build/
+build/
+captures/
+.DS_Store
+research/
