@@ -106,12 +106,12 @@ public final class Engine {
     private static func middle(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
 
     public func handle(_ r: Report, at t: Double) {
-        tick(at: t) // time limits count from the report, not from the next tick
+        advance(to: t) // time limits count from the report, not from the next tick
         let previous = last, gap = t - lastTime, keysChanged = r.keys != rawKeys
         last = r; lastTime = t
         handleKeys(r.keys, at: t)
         let changed = previous.map { $0.x != r.x || $0.y != r.y || $0.raw != r.raw || $0.penButton != r.penButton } ?? (r.keys == 0)
-        guard changed || (gap < Self.streamGap && inRange && !keysChanged) else { return }
+        guard changed || (gap < Self.streamGap && inRange && !keysChanged) else { wheel?.update(penPoint, at: t); return }
         lastSeen = t
 
         let isNewTouch = !touching && r.raw < Self.touch
@@ -164,11 +164,13 @@ public final class Engine {
     }
 
     /// Call often. Ends the stroke when the pen leaves.
-    public func tick(at t: Double) {
+    public func tick(at t: Double) { wheel?.update(penPoint, at: t); advance(to: t) }
+    /// Without the wheel: at a report, the wheel must see the new place of the pen first.
+    private func advance(to t: Double) {
         ink.time = t
         handleKeys(rawKeys, at: t)
         if drawing && ink.sheet.isFading { ink.sheet.tick(time: t); ink.changed() }
-        ink.checkSnap(); wheel?.update(penPoint, at: t)
+        ink.checkSnap()
         for (slot, w) in oldestFirst where t - w.since >= Self.holdTime { startHold(slot, at: t) }
         if t - lastSeen > Self.silence { leave(); touching = false; tipBlocked = false } // away = lifted
     }

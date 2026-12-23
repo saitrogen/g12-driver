@@ -13,12 +13,28 @@ final class WheelOverlay {
         guard let wheel, wheel.isVisible else { panel?.orderOut(nil); state.wheel = nil; return }
         if state.wheel == nil { state.sheet = sheet }
         state.wheel = wheel
-        let p = panel ?? NSPanel.overlay(level: .statusBar)
-        if panel == nil { panel = p; p.contentView = NSHostingView(rootView: WheelView(state: state).frame(width: Self.size, height: Self.size)) }
+        let p = panel ?? makePanel()
+        panel = p
         let top = CGDisplayBounds(CGMainDisplayID()).height
         let frame = NSRect(x: wheel.center.x - Self.size / 2, y: top - wheel.center.y - Self.size / 2, width: Self.size, height: Self.size)
         if p.frame != frame { p.setFrame(frame, display: true) }
         if !p.isVisible { p.orderFrontRegardless() }
+    }
+    private func makePanel() -> NSPanel {
+        let p = NSPanel.overlay(level: .statusBar)
+        p.contentView = NSHostingView(rootView: WheelView(state: state).frame(width: Self.size, height: Self.size))
+        return p
+    }
+    /// Draws an invisible wheel once when drawing starts. The first picture is slow (33 ms), and it must not come while the pen writes.
+    func prepare() {
+        guard panel == nil else { return }
+        let area = CGDisplayBounds(CGMainDisplayID()), p = CGPoint(x: area.midX, y: area.midY)
+        var w = Wheel(at: p, in: area, time: 0)
+        w.update(CGPoint(x: p.x, y: p.y - Wheel.outer), at: 1)
+        panel = makePanel(); panel?.alphaValue = 0
+        show(w, sheet: InkSheet())
+        panel?.displayIfNeeded(); CATransaction.flush()
+        show(nil, sheet: InkSheet()); panel?.alphaValue = 1
     }
     /// Lets go of the picture when drawing ends.
     func close() { panel?.orderOut(nil); panel?.contentView = nil; panel = nil; state.wheel = nil }
@@ -41,7 +57,7 @@ struct WheelView: View {
                 Circle().fill(Color(white: 0.1).opacity(0.94)).frame(width: 2 * Wheel.inner, height: 2 * Wheel.inner)
                     .overlay(Circle().stroke(.white.opacity(0.18)))
                     .shadow(color: .black.opacity(0.35), radius: 10)
-                ForEach(Wheel.groups.indices, id: \.self) { g in group(g, on: w.group == g, dim: w.isOpen && w.group != g).offset(place(Self.ring, Wheel.angle(group: g))) }
+                ForEach(Wheel.groups.indices, id: \.self) { g in group(g, on: w.group == g, dim: w.item != nil && w.group != g).offset(place(Self.ring, Wheel.angle(group: g))) }
                 Circle().fill(Color(white: 0.2)).frame(width: 2 * Wheel.deadZone - 4, height: 2 * Wheel.deadZone - 4)
                     .overlay(Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.white.opacity(w.group == nil ? 0.9 : 0.4)))
                 if w.isOpen, let g = w.group {

@@ -56,7 +56,7 @@ final class Model: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.drawing = on
-                if on { self.ink.start(on: Self.bounds(self.settings)) } else {
+                if on { self.ink.start(on: Self.bounds(self.settings)); self.wheel.prepare() } else {
                     if self.ink.shown > 0 { Log.write(String(format: "Drawing on the screen: %d changes shown, %d late, longest wait %.0f ms", self.ink.shown, self.ink.late, self.ink.longest * 1000)) }
                     self.ink.stop(); self.wheel.close()
                 }

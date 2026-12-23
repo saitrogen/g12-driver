@@ -187,7 +187,7 @@ final class RandomInkTests: XCTestCase {
                 if g.int(2) == 0 { out.append(.penButton(g.int(3))) }
                 else {      // a choice on the wheel, from about here
                     x = 1500 + g.int(1000); y = 1500 + g.int(1000)
-                    out += [.pen(x, y, touching ? 1000 : hover), .penButton(2), .choose(g.int(5), g.int(11))]
+                    out += [.pen(x, y, touching ? 1000 : hover), .penButton(2), .choose(g.int(5), g.int(40))]
                     if g.int(5) > 0 { out += [.stay(0.05), .penButton(0), .stay(0.05)] }
                 }
             case 14: out.append(.wait([0.05, 0.11, 0.35][g.int(3)]))
@@ -300,10 +300,11 @@ r.report(x, y, raw: raw); newTouch = pen(x, y, raw, r.pen, at: r.t)
 }
 
 extension Rig {
+    /// Items from 20: first another group opens, then the pen changes the group in the first ring (rule 24).
     /// Moves out to a group and to one of its items, a report each 6 ms. `each` is called after each report.
     func choose(_ group: Int, _ item: Int, each: () -> Bool = { false }) -> Bool {
         guard let w = wheel else { return false }
-        let m = engine.mapping, k = item % Wheel.groups[group].items.count
+        let m = engine.mapping, k = item % 20 % Wheel.groups[group].items.count
         var touched = false
         // The tablet point that is nearest to a screen point, found from three points of the (linear) mapping.
         func go(_ angle: Double, _ distance: Double) {
@@ -314,7 +315,12 @@ extension Rig {
             report(min(4096, max(0, 2048 + Int(((dx * by - dy * bx) / det).rounded()))), min(4096, max(0, 2048 + Int(((dy * ax - dx * ay) / det).rounded()))))
             if each() { touched = true }
         }
-        go(Wheel.angle(group: group), 5); go(Wheel.angle(group: group), 50); go(Wheel.angle(group: group), 95); go(Wheel.angle(group: group, item: k), 110)
+        go(Wheel.angle(group: group), 5)
+        if item >= 20 {
+            for _ in 0..<45 { go(Wheel.angle(group: (group + 1 + item % 4) % Wheel.groups.count), 50) }
+            for _ in 0..<(item % 2 == 0 ? 20 : 12) { go(Wheel.angle(group: group), 50) }
+        }
+        go(Wheel.angle(group: group), 50); go(Wheel.angle(group: group), 95); go(Wheel.angle(group: group, item: k), 110)
         return touched
     }
 }

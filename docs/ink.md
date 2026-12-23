@@ -48,7 +48,7 @@ struct Wheel: Equatable {                    // made by the engine only
     struct Group { let title: String; let items: [Action] }
     static let groups: [Group]
     static let deadZone, inner, outer: Double        // screen points from the center: 24, 76, 150
-    static let showTime, dwellTime: Double           // seconds: 0.12, 0.25
+    static let showTime, dwellTime, switchTime: Double // seconds: 0.12, 0.25, 0.1
     static func angle(group: Int, item: Int? = nil) -> Double   // degrees clockwise from the top
     let center: CGPoint; var isVisible, isOpen: Bool { get }
     var group: Int? { get }; var item: Int? { get }; var action: Action? { get } }
@@ -86,7 +86,14 @@ struct Wheel: Equatable {                    // made by the engine only
 **Wheel**
 22. While drawing, holding a button with `.wheel` (upper pen button in `inkSet`) opens the wheel around the pen, if the pen is near. Outside of drawing, `.wheel` does nothing. The pen does not need to touch. While the wheel is open, nothing is drawn; a stroke in progress ends when it opens. After it closes, a tip that touches must lift before it draws.
 23. `center` is the pen, but at least `outer` points away from each edge of the screen. If the pen starts more than `inner` points from that center, nothing is chosen before it came inside `inner`.
-24. Closer than `deadZone` there is no group and no item. Farther out, `group` is the one with the nearest `angle(group:)`. It opens (`isOpen`) when the pen goes out to `inner`, or stays in the group for `dwellTime`. While open, the group stays, in whatever direction the pen goes, until the pen is back in the dead zone.
+24. Closer than `deadZone` there is no group and no item. Farther out, `group` is the one with the nearest `angle(group:)`. It opens (`isOpen`) when the pen goes out to `inner`, or stays in the group for `dwellTime`. While open:
+    - First ring (from `deadZone` to `inner`): the pen can change the group without the center. The pen must be in the part of one other group, more than 4° past the border, for `switchTime` without a break (a stay). `group` then becomes the other group at the first report or tick where one of these is true. Only places of this stay (reports and ticks) that are from `switchTime` to 1 s old count.
+        - The pen rests: it is at most 3 points from the newest of these places.
+        - The pen goes round: take the newest of these places that is at least 12 points from the pen. The pen is at most 2 points farther from the center than that place was.
+    - Else the group stays. After a change, the wheel stays open, so the new items show at once. At a report, compare the new place of the pen, not the place before it.
+    - So a straight move from the group's place (radius 50, in its direction) to any of its items keeps the group, at 50 points a second and faster.
+    - At `inner` or farther, the group never changes, and the time in the other part starts again from zero.
+    - Back in the dead zone, the wheel closes to no group, and rule 24 starts again.
 25. When open and at `inner` or farther, `item` is the one with the nearest `angle(group:item:)`, at most 15° away; else nil. The distance has no upper limit. A straight move in the direction `angle(group:)` always gives an item.
 26. Release: `action` is done once: an ink command, or `.drawOnScreen`, which ends drawing. Without an item, nothing happens. The time does not matter: a fast move and release before `isVisible` works the same.
 27. `isVisible` becomes true `showTime` after the press, by a report or a tick.
