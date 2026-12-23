@@ -76,7 +76,7 @@ final class AlwaysTests: XCTestCase {
         r.check()
     }
     func testR3_buttonReportsAreNotPenData() {
-        let r = Rig(tablet: [0: K(1)]); r.autoTick = false
+        let r = Rig(tablet: [0: K(1)]); r.autoTick = false; r.settles = false
         r.report(); let last = r.t
         r.t = last + 0.05; r.down(0); r.t = last + 0.09; r.up(0)
         r.engine.tick(at: last + 0.12)
@@ -85,7 +85,7 @@ final class AlwaysTests: XCTestCase {
     /// Ticks come each 25 ms, so new pen data can come after 0.1 s but before the tick that would see the gap.
     func testR3_quickButtonReportsAreNotPenData() {
         for (down, up) in [(0.01, 0.08), (0.06, 0.07)] {
-            let r = Rig(tablet: [0: K(1)]); r.autoTick = false
+            let r = Rig(tablet: [0: K(1)]); r.autoTick = false; r.settles = false
             r.report(); let last = r.t
             r.t = last + down; r.down(0); r.t = last + up; r.up(0)
             r.engine.tick(at: last + 0.105)
@@ -93,7 +93,7 @@ final class AlwaysTests: XCTestCase {
         }
     }
     func testR8_severalButtonsWhileThePenIsAway() {
-        let r = Rig(tablet: [0: K(1), 1: K(2)])
+        let r = Rig(tablet: [0: K(1), 1: K(2)]); r.settles = false
         r.report(); r.touch(); r.leave(); r.clear()
         for _ in 0..<5 { r.down(0); r.down(1); r.up(0); r.up(1) }
         XCTAssertFalse(r.engine.inRange); XCTAssertTrue(r.events.allSatisfy(\.isKey), r.dump)
@@ -292,7 +292,7 @@ final class TabletButtonTests: XCTestCase {
     }
     func testR8_buttonComesUpAfterReset() {
         for raw in [hover, tip] {
-            let r = Rig(tablet: [0: K(1)])
+            let r = Rig(tablet: [0: K(1)]); r.settles = false
             r.report(); r.report(raw: raw); r.down(0); r.leave(); r.engine.reset(); r.clear()
             r.up(0)
             XCTAssertFalse(r.engine.inRange, "a button report brought the pen into range")

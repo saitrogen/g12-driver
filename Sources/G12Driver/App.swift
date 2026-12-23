@@ -2,6 +2,13 @@ import SwiftUI
 import G12Core
 
 @main
+enum Main {
+    static func main() {
+        if Recovery.isGuard { Recovery.runGuard() }
+        G12App.main()
+    }
+}
+
 struct G12App: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene { SwiftUI.Settings { SettingsView(model: delegate.model) } }
@@ -11,7 +18,17 @@ struct G12App: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = Model()
     private var status: StatusItem?
-    func applicationDidFinishLaunching(_ n: Notification) { status = StatusItem(model: model) }
+    private var terminate: DispatchSourceSignal?
+    func applicationDidFinishLaunching(_ n: Notification) {
+        status = StatusItem(model: model)
+        if Recovery.count > 0 { model.releaseEverything() }
+        Recovery.start()
+        // A normal end of the process is also a normal quit.
+        signal(SIGTERM, SIG_IGN)
+        terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        terminate?.setEventHandler { NSApp.terminate(nil) }
+        terminate?.resume()
+    }
     /// The user opens the app again from Finder.
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { StatusItem.openSettings(); return false }
 }
@@ -40,8 +57,10 @@ struct SettingsView: View {
             buttons.tabItem { Label("Buttons", systemImage: "button.programmable") }.tag(Model.Tab.buttons)
             area.tabItem { Label("Area", systemImage: "rectangle.dashed") }.tag(Model.Tab.area)
             pen.tabItem { Label("Pen", systemImage: "pencil.tip") }.tag(Model.Tab.pen)
+            HealthView(model: model).tabItem { Label("Health", systemImage: "waveform.path.ecg") }.tag(Model.Tab.health)
         }
         .formStyle(.grouped).frame(width: 660, height: 740)
+        .onAppear { model.readStartsAtLogin() }
     }
 
     private var general: some View {

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Model: ObservableObject {
-    static let oldDriver = "PenYee.TabletDriver"
+    nonisolated static let oldDriver = "PenYee.TabletDriver"
 
     @Published var settings: Settings { didSet { if settings != oldValue { save(); apply() } } }
     @Published private(set) var connected = false
@@ -15,13 +15,15 @@ final class Model: ObservableObject {
     @Published private(set) var canRead = Model.inputAllowed()
     /// Buttons that are down now. Same numbers as `Engine.onPressed`.
     @Published private(set) var pressed: Set<Int> = []
-    @Published var tab = Tab.general { didSet { if tab != oldValue { apply() } } }
+    @Published var tab = Tab.general { didSet { if tab != oldValue { if calibrating { endCalibration(save: false) }; apply() } } }
     @Published private(set) var oldDriverRunning = false
-    @Published private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
+    @Published private(set) var startsAtLogin = false
+    @Published private(set) var health = Tablet.Health()
+    @Published private(set) var calibrating = false
     @Published var paused = false { didSet { apply() } }
     @Published private(set) var message: String?
 
-    enum Tab { case general, buttons, area, pen }
+    enum Tab { case general, buttons, area, pen, health }
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 
     private let tablet: Tablet
@@ -32,14 +34,15 @@ final class Model: ObservableObject {
     @Published private(set) var drawing = false
     @Published private(set) var frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     private var lastStatus = ""
+    private var timer: Timer?
     private static let file = URL.applicationSupportDirectory.appending(path: "G12 Driver/settings.json")
 
     init() {
         let s = Self.load()
         settings = s
         tablet = Tablet(settings: s, mapping: Mapping(settings: s, screen: Self.bounds(s)))
-        tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c } }
-        tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f } }
+        tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c; self?.refresh() } }
+        tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f; self?.refresh() } }
         tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.pressed = p } }
         tablet.onAction = { [weak self] slot, a in
             MainActor.assumeIsolated {
@@ -52,7 +55,10 @@ final class Model: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.drawing = on
-                if on { self.ink.start(on: Self.bounds(self.settings)) } else { self.ink.stop() }
+                if on { self.ink.start(on: Self.bounds(self.settings)) } else {
+                    if self.ink.shown > 0 { Log.write(String(format: "Drawing on the screen: %d changes shown, %d late, longest wait %.0f ms", self.ink.shown, self.ink.late, self.ink.longest * 1000)) }
+                    self.ink.stop()
+                }
                 self.apply()
             }
         }
@@ -63,14 +69,25 @@ final class Model: ObservableObject {
             let app = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
             MainActor.assumeIsolated { self?.frontApp = app; self?.apply() }
         }
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                if app == Self.oldDriver { MainActor.assumeIsolated { self?.refresh() } }
+            }
+        }
+        // macOS sends this when the Accessibility list changes. The new value is ready a moment later.
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.refresh() }
+        }
         workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [tablet] _ in tablet.willSleep() }
         workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [tablet] _ in tablet.didWake() }
         NSEvent.isMouseCoalescingEnabled = false // the test page needs every pen point
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.apply() }
         }
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [tablet] _ in tablet.stop() }
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [tablet] _ in
+            tablet.stop(); Recovery.normalQuit(); Log.write("Normal quit"); Log.flush()
+        }
         Log.write("G12 Driver \(Self.version) started")
         refresh(); apply()
         if !trusted { askForPermission() }
@@ -94,8 +111,33 @@ final class Model: ObservableObject {
         if r != canRead { canRead = r }
         if openFailed && canRead { openFailed = false; tablet.reopen() }
         if status != lastStatus { lastStatus = status; Log.write("Status: \(status)") }
-        let login = SMAppService.mainApp.status == .enabled
-        if login != startsAtLogin { startsAtLogin = login }
+        // Notifications report most changes. The timer is only for the rest: often while something is wrong, else seldom.
+        let fine = trusted && canRead && !openFailed, wait = fine ? 60.0 : 2.0
+        if timer?.timeInterval != wait {
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: wait, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            timer?.tolerance = wait / 4
+        }
+    }
+
+    /// Asking macOS for this is slow, so only the settings window does it.
+    func readStartsAtLogin() { startsAtLogin = SMAppService.mainApp.status == .enabled }
+
+    // MARK: Health and calibration
+
+    func readHealth() { tablet.health { [weak self] h in MainActor.assumeIsolated { if let self, h != self.health { self.health = h } } } }
+    func startCalibration() { calibrating = true; health.reach = nil; tablet.calibrate(true) }
+    func endCalibration(save: Bool) {
+        if save, let r = health.reach, r.isValid {
+            settings.reach = r
+            Log.write("Calibration: left \(r.left), right \(r.right), top \(r.top), bottom \(r.bottom)")
+        }
+        calibrating = false; tablet.calibrate(false)
+    }
+
+    func releaseEverything() {
+        let all = settings.profiles.flatMap { ($0.penButtons + $0.tabletButtons + $0.holdButtons).compactMap { $0 } } + settings.penButtons + settings.tabletButtons + settings.holdButtons
+        SystemEvents().releaseAll(keys: Set(all.compactMap { if case let .key(code, _, _, _) = $0 { code } else { nil } }))
     }
 
     func stopDrawing() { tablet.stopDrawing() }
@@ -150,7 +192,7 @@ final class Model: ObservableObject {
     func setStartsAtLogin(_ on: Bool) {
         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; message = nil }
         catch { message = error.localizedDescription }
-        startsAtLogin = SMAppService.mainApp.status == .enabled
+        readStartsAtLogin()
     }
 
     // MARK: Apps with their own buttons

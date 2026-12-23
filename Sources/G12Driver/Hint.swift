@@ -25,7 +25,7 @@ final class Hint {
             try? await Task.sleep(for: .seconds(1.3))
             guard !Task.isCancelled, let p else { return }
             await NSAnimationContext.runAnimationGroup { $0.duration = 0.25; p.animator().alphaValue = 0 }
-            if !Task.isCancelled { p.orderOut(nil) }
+            if !Task.isCancelled { p.orderOut(nil); p.contentView = nil }
         }
     }
 }

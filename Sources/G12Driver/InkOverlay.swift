@@ -4,41 +4,57 @@ import G12Core
 /// The clear sheet above all apps. The mouse and trackpad go through it.
 @MainActor
 final class InkOverlay {
-    private var panel: NSPanel?
-    private let view = InkView()
+    private let panels = ScreenPanels<InkView>(level: .init(NSWindow.Level.statusBar.rawValue - 1)) // below the button names
+    private var sheet = InkSheet(), time = 0.0
+    /// Changes shown, how many were late, and the longest wait from the pen to the finished picture.
+    private(set) var shown = 0, late = 0, longest = 0.0
+    private static let lateAfter = 0.025
 
     /// `screen` is the part that the tablet covers, in Core Graphics points.
     func start(on screen: CGRect) {
-        let p = panel ?? NSPanel.overlay(level: .init(NSWindow.Level.statusBar.rawValue - 1)) // below the button names
-        if panel == nil { panel = p; p.contentView = view }
-        view.sheet = InkSheet(); view.time = 0
+        sheet = InkSheet(); time = 0; shown = 0; late = 0; longest = 0
         place(on: screen)
-        p.orderFrontRegardless()
     }
-    func stop() { panel?.orderOut(nil); view.sheet = InkSheet() }
+    func stop() { panels.hide(); sheet = InkSheet() }
 
+    /// Also after a screen was added or removed: what is on the sheet stays.
     func place(on screen: CGRect) {
-        let top = CGDisplayBounds(CGMainDisplayID()).height, all = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
-        view.origin = CGPoint(x: all.minX, y: top - all.maxY); view.screen = screen
-        if panel?.frame != all { panel?.setFrame(all, display: false) }
-        view.needsDisplay = true
+        panels.show(on: screen) { [weak self] in
+            let v = InkView()
+            v.onDrawn = { wait in
+                guard let self else { return }
+                self.shown += 1; self.longest = max(self.longest, wait)
+                if wait > Self.lateAfter { self.late += 1 }
+            }
+            return v
+        }
+        for (view, bounds) in panels.views where view.screen != bounds { view.screen = bounds; view.sheet = sheet; view.time = time; view.needsDisplay = true }
     }
 
-    func show(_ sheet: InkSheet, time: Double) { view.update(sheet, time: time) }
+    func show(_ new: InkSheet, time t: Double) {
+        sheet = new; time = t
+        for (view, _) in panels.views { view.update(new, time: t) }
+    }
 }
 
 final class InkView: NSView {
-    var sheet = InkSheet(), time = 0.0, screen = CGRect.zero
-    /// Top left corner of this view in Core Graphics points.
-    var origin = CGPoint.zero
+    var sheet = InkSheet(), time = 0.0
+    /// The bounds of this view's screen in Core Graphics points.
+    var screen = CGRect.zero
+    private var origin: CGPoint { screen.origin }
+    /// Seconds from the oldest new pen point to the picture.
+    var onDrawn: (Double) -> Void = { _ in }
+    private var waitingSince: Double?
     override var isFlipped: Bool { true }
 
     func update(_ new: InkSheet, time t: Double) {
         let old = sheet
         sheet = new; time = t
         if let area = Self.changed(old, new) {
-            if !area.isNull { setNeedsDisplay(area.offsetBy(dx: -origin.x, dy: -origin.y)) }
+            guard !area.isNull, area.intersects(screen) else { return }
+            setNeedsDisplay(area.offsetBy(dx: -origin.x, dy: -origin.y))
         } else { needsDisplay = true }
+        waitingSince = waitingSince ?? t
     }
 
     /// The part to draw again, in Core Graphics points. nil = everything (undo, erase, another tool).
@@ -74,6 +90,7 @@ final class InkView: NSView {
         }
         c.restoreGState()
         drawFrame(dirty)
+        if let w = waitingSince { waitingSince = nil; onDrawn(ProcessInfo.processInfo.systemUptime - w) }
     }
 
     /// Draws only the parts of the stroke in `near`, so a full page does not slow the pen.

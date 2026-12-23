@@ -53,6 +53,8 @@ public struct Settings: Codable, Equatable {
     /// Part of the tablet in use, centered, 0.3...1.
     public var areaScale = 1.0
     public var keepProportions = true
+    /// Set by calibration.
+    public var reach = Reach.full
     /// Display UUID. nil = main display, "all" = all displays.
     public var display: String?
     /// Raw pressure range for a full-pressure line. Higher = press harder.
@@ -110,13 +112,14 @@ public struct Settings: Codable, Equatable {
                 if own == Action.none || (own == nil && profiles[i].tabletButtons[1] != nil) { profiles[i].holdButtons[1] = .drawOnScreen }
             }
         }
+        try read(.reach, &reach)
         display = try c.decodeIfPresent(String.self, forKey: .display)
         try read(.firmness, &firmness); try read(.tapSteadiness, &tapSteadiness); try read(.smoothing, &smoothing)
         let good = penButtons.count == 2 && tabletButtons.count == 12 && holdButtons.count == 12
             && profiles.allSatisfy { $0.penButtons.count == 2 && $0.tabletButtons.count == 12 && $0.holdButtons.count == 12 }
             && Set(profiles.map(\.id)).count == profiles.count
             && [0, 90, 180, 270].contains(rotation) && (0.3...1).contains(areaScale)
-            && (200...750).contains(firmness) && (0...8).contains(tapSteadiness) && (0...1).contains(smoothing)
+            && (200...750).contains(firmness) && (0...8).contains(tapSteadiness) && (0...1).contains(smoothing) && reach.isValid
         guard good else { throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath, debugDescription: "A value is out of range")) }
     }
 

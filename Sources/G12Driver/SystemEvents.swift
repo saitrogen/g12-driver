@@ -77,5 +77,15 @@ final class SystemEvents: EventSink {
             .post(tap: .cghidEventTap)
     }
 
+    /// After a crash, a mouse button or key can still be down for macOS. Lets go of it.
+    func releaseAll(keys: Set<UInt16>) {
+        let p = CGEvent(source: nil)?.location ?? .zero
+        for b in [MouseButton.left, .right, .middle] {
+            guard let c = CGMouseButton(rawValue: UInt32(b.rawValue)), CGEventSource.buttonState(.combinedSessionState, button: c) else { continue }
+            button(b, down: false, at: p, pressure: 0, clicks: 1); Log.write("Released mouse button \(b.rawValue)")
+        }
+        for k in keys where CGEventSource.keyState(.combinedSessionState, key: k) { key(code: k, flags: 0, down: false); Log.write("Released a key") }
+    }
+
     func nextScreen() { onNextScreen?() }
 }

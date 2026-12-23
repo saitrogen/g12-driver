@@ -3,12 +3,11 @@ import CoreGraphics
 public struct Mapping {
     /// The surface is 8.0 x 5.34 inches (from the HID descriptor).
     static let aspect = 8.0 / 5.34
-    static let units = 4096.0
-    let screen: CGRect, rotation: Int, area: CGRect
+    let screen: CGRect, rotation: Int, area: CGRect, reach: Reach
 
     public init(settings s: Settings, screen: CGRect) {
         self.screen = screen
-        rotation = s.rotation
+        rotation = s.rotation; reach = s.reach
         var w = 1.0, h = 1.0
         if s.keepProportions, screen.width > 0, screen.height > 0 {
             let screenAspect = screen.width / screen.height
@@ -21,8 +20,8 @@ public struct Mapping {
 
     public func point(x: Int, y: Int) -> CGPoint {
         let clamp = { (v: Double) in min(max(v, 0), 1) }
-        let u = clamp((Double(x) / Self.units - area.minX) / area.width)
-        let v = clamp((Double(y) / Self.units - area.minY) / area.height)
+        let u = clamp((Double(x - reach.left) / Double(reach.right - reach.left) - area.minX) / area.width)
+        let v = clamp((Double(y - reach.top) / Double(reach.bottom - reach.top) - area.minY) / area.height)
         let (a, b): (Double, Double)
         switch rotation {
         case 90: (a, b) = (1 - v, u)

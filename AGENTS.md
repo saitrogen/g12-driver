@@ -10,4 +10,7 @@ Goal: a native arm64 macOS menu bar app that replaces `/Applications/TabletDrive
 - The installed app is `/Applications/G12 Driver.app`. After `./build.sh`, quit it and move the new build there. `tools/make-certificate.sh` made the signing certificate in the login keychain; without it, each update loses the Accessibility and Input Monitoring permissions.
 - New core behavior: write its rules and interface in `docs/behavior.md` or `docs/ink.md` first. A separate tester agent then writes `Tests/G12BehaviorTests` or `Tests/G12InkTests` from those files only, without reading `Sources/`. Fix the code, not these tests.
 - Button presets are in `Sources/G12Core/Presets.swift`. Check each shortcut against the app's own source or menu before you add it (OpenBoard redo is ⌘Y).
-- The app log is `~/Library/Logs/G12 Driver.log`.
+- The app log is `~/Library/Logs/G12 Driver.log`. It gets one line of tablet measurements for each minute of pen use.
+- A second `G12Driver --guard` process is normal: it starts the app again after a crash. Quit the app with AppleScript or `kill -TERM`; `kill -9` counts as a crash.
+- The CPU must stay at zero while the pen is away: use notifications and `Engine.needsTick`, not a timer that always runs. `SMAppService.status` takes 15 ms.
+- Overlays use `ScreenPanels`, one panel on each screen.

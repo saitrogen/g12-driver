@@ -200,7 +200,7 @@ final class EngineTests: XCTestCase {
         let (e, sink) = engine { _ in }
         e.handle(report(pen: 6), at: 0)
         e.settings.penButtons[1] = .none
-        e.handle(report(), at: 0.006)
+        e.handle(report(), at: 0.03)
         XCTAssertEqual(sink.log, ["enter", "key 6 down", "key 6 up"])
     }
 

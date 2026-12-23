@@ -2,7 +2,7 @@
 
 A native Apple Silicon menu bar driver for the PING-IT G12 pen tablet (USB `08F2:6811`). It replaces the maker's Intel-only driver.
 
-Cursor, click, pressure, line smoothing, 2 pen buttons, 12 tablet buttons, button presets for each group of apps (writing, browsing, coding, drawing), button names on the screen, a picture of all buttons when you point at the menu bar icon, a second action when you hold a button, straight lines, fine writing, drawing on top of any app, hold to scroll, rotation, tablet area and screen choice.
+Cursor, click, pressure, line smoothing, 2 pen buttons, 12 tablet buttons, button presets for each group of apps (writing, browsing, coding, drawing), button names on the screen, a picture of all buttons when you point at the menu bar icon, a second action when you hold a button, straight lines, fine writing, drawing on top of any app, tablet health and calibration, restart after a crash, hold to scroll, rotation, tablet area and screen choice.
 
 ## Build and install
 

@@ -182,7 +182,7 @@ final class RandomInkTests: XCTestCase {
     }
     static var switches = 0, inked = 0
     static func run(_ ops: [Op], log: ((String) -> Void)? = nil) -> String? {
-        let r = Rig(); var c = Checker(), screen = screenA, blocked = false, mark = 0, sheet = 0, on = false, tipDown = false, lastPen = -1.0, near = false, sent: [Int]?
+        let r = Rig(); r.settles = false; var c = Checker(), screen = screenA, blocked = false, mark = 0, sheet = 0, on = false, tipDown = false, lastPen = -1.0, near = false, sent: [Int]?
         func remap() { r.engine.mapping = Mapping(settings: r.settings, screen: screen) }
         r.rec.onNext = { screen = screen == screenA ? screenB : screenA; remap() }
         /// Follows rules 3 and 8 for one report at `t`. True when a new touch begins.
@@ -238,6 +238,7 @@ r.report(x, y, raw: raw); newTouch = pen(x, y, raw, r.pen, at: r.t)
             for (s, _) in r.sheets[sheet...] { for p in s.strokes.last?.points.suffix(2) ?? [] where !(0...1).contains(p.pressure) || ![screenA, screenB].contains(where: { $0.insetBy(dx: -0.001, dy: -0.001).contains(p.at) }) { return "R4 on the sheet: \(p)" } }
             sheet = r.sheets.count; if on, r.strokes.count > before { inked += 1 }
         }
+        if let e = r.idleTick { return "R27 \(e)" }
         return c.stuck
     }
     func testI10to16_randomEngine() { search(liftBeforeReset: false) }

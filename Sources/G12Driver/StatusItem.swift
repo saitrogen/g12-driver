@@ -14,6 +14,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private var changes: AnyCancellable?
     private var moves: Any?
     private var atEdge = false
+    private var shownStatus = ""
 
     init(model: Model) {
         self.model = model
@@ -38,6 +39,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
     }
 
     private func updateIcon() {
+        guard model.status != shownStatus else { return }
+        shownStatus = model.status
         let name = model.working ? "pencil.tip.crop.circle" : "pencil.tip.crop.circle.badge.minus"
         item.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "G12 Tablet: \(model.status)")
     }
@@ -61,7 +64,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         }
     }
 
-    private func hideMap() { pending?.cancel(); panel?.orderOut(nil) }
+    private func hideMap() { pending?.cancel(); panel?.orderOut(nil); panel?.contentView = nil }
 
     private func showMap(under icon: NSRect, on screen: NSScreen) {
         let p = panel ?? NSPanel.overlay(level: .popUpMenu)

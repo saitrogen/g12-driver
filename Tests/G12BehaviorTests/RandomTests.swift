@@ -55,7 +55,7 @@ final class RandomTests: XCTestCase {
     }
     /// Runs the steps. Returns the first broken invariant.
     static func run(_ ops: [Op], syncScreen: Bool, endWithReset: Bool, buttonsCount: Bool = false, log: ((String) -> Void)? = nil) -> String? {
-        let r = Rig(); var c = Checker(), lastPen = -1.0, screen = screenA
+        let r = Rig(); r.settles = false; var c = Checker(), lastPen = -1.0, screen = screenA
         func remap() { r.engine.mapping = Mapping(settings: r.settings, screen: screen) }
         if syncScreen { r.rec.onNext = { screen = screen == screenA ? screenB : screenA; remap() } }
         func check() -> String? {
@@ -96,6 +96,7 @@ final class RandomTests: XCTestCase {
         if r.engine.inRange { return "R3 in range at the end" }
         let n = r.events.count
         r.quiet(0.5)
+        if let e = r.idleTick { return "R27 \(e)" }
         return r.events.count == n ? nil : "R3 something was still waiting: \(r.events[n...])"
     }
     static func shrink(_ ops: [Op], _ fails: ([Op]) -> Bool) -> [Op] {

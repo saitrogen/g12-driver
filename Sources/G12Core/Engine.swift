@@ -35,6 +35,8 @@ public final class Engine {
     static let streamGap = 0.03
     /// A tablet button that stays down this long does its hold action.
     static let holdTime = 0.3
+    /// A worn switch can change several times in one press. After a change, a button keeps its state this long.
+    static let bounceTime = 0.025
     /// Part of the screen that fine writing covers.
     static let fineScale = 0.35
 
@@ -43,7 +45,8 @@ public final class Engine {
         didSet {
             guard mapping.screen != oldValue.screen else { return }
             if last == nil { position = Self.middle(mapping.screen) }
-            fineAnchor = nil; guide.area = nil // fine writing starts again on the new screen
+            release(); drawLine(at: lastTime); blockTip() // a stroke must not jump to the new screen
+            fineAnchor = nil; guide.area = nil // fine writing starts again there
         }
     }
     /// Buttons report through `onPressed` but do nothing, so the settings window can show which one is pressed.
@@ -67,7 +70,12 @@ public final class Engine {
     var last: Report?, lastTime = -1.0, lastSeen = -1.0
     public private(set) var inRange = false
     var held: MouseButton?, heldBy = 0 // 0 = tip, else pen button number
-    var penButton = 0, keys: UInt16 = 0
+    /// `keys` are the tablet buttons without bounces, `rawKeys` the ones in the last report.
+    var penButton = 0, penChanged = -1.0, keys: UInt16 = 0, rawKeys: UInt16 = 0, keyChanged = [Double](repeating: -1, count: 12)
+    /// Button changes that were too short to be real.
+    public private(set) var bounces = 0
+    /// `tick` has work to do. If false, the app can stop its timer until the next report.
+    public var needsTick: Bool { inRange || !waiting.isEmpty || keys != rawKeys || (drawing && ink.sheet.isFading) }
     /// `position` is the cursor. `penPoint` is the pen, without smoothing and tap steadiness.
     var position: CGPoint, penPoint = CGPoint.zero, downAt: CGPoint?
     var clicks = 0, lastDown = (time: -1.0, at: CGPoint.zero)
@@ -95,9 +103,9 @@ public final class Engine {
 
     public func handle(_ r: Report, at t: Double) {
         tick(at: t) // time limits count from the report, not from the next tick
-        let previous = last, gap = t - lastTime, keysChanged = r.keys != keys
+        let previous = last, gap = t - lastTime, keysChanged = r.keys != rawKeys
         last = r; lastTime = t
-        handleKeys(r.keys)
+        handleKeys(r.keys, at: t)
         let changed = previous.map { $0.x != r.x || $0.y != r.y || $0.raw != r.raw || $0.penButton != r.penButton } ?? (r.keys == 0)
         guard changed || (gap < Self.streamGap && inRange && !keysChanged) else { return }
         lastSeen = t
@@ -105,7 +113,7 @@ public final class Engine {
         let isNewTouch = !touching && r.raw < Self.touch
         touching = r.raw < Self.touch || (touching && r.raw <= Self.lift)
         if isNewTouch && held == nil && !tipBlocked && panSlot == nil && guide.from == nil {
-            for (slot, w) in waiting where w.hold == .straightLine || w.hold == .fineArea || (w.hold == .drawOnScreen && !drawing) { startHold(slot, at: t) }
+            for (slot, w) in oldestFirst where w.hold == .straightLine || w.hold == .fineArea || (w.hold == .drawOnScreen && !drawing) { startHold(slot, at: t) }
             tipBlocked = false // this touch is new, so it may draw
         }
         let target = aim(mapping.point(x: r.x, y: r.y))
@@ -121,7 +129,8 @@ public final class Engine {
             position = tipWasDown && tip ? smoother.next(target, at: t, amount: settings.smoothing) : target
         }
         if tipWasDown && !tip { release() }
-        if r.penButton != penButton {
+        if r.penButton != penButton && t - penChanged >= Self.bounceTime {
+            penChanged = t
             if penButton != 0 { end(slot: 100 + penButton) }
             penButton = r.penButton
             if penButton != 0 { begin(buttons.penButtons[penButton - 1], slot: 100 + penButton, time: t) }
@@ -147,15 +156,16 @@ public final class Engine {
     /// Call often. Ends the stroke when the pen leaves.
     public func tick(at t: Double) {
         ink.time = t
+        handleKeys(rawKeys, at: t)
         if drawing && ink.sheet.isFading { ink.sheet.tick(time: t); ink.changed() }
-        for (slot, w) in waiting where t - w.since >= Self.holdTime { startHold(slot, at: t) }
+        for (slot, w) in oldestFirst where t - w.since >= Self.holdTime { startHold(slot, at: t) }
         if t - lastSeen > Self.silence { leave(); touching = false; tipBlocked = false } // away = lifted
     }
 
     /// Releases everything: tablet unplugged, driver paused or quit.
     public func reset() {
         leave()
-        waiting = [:]
+        keys = rawKeys; waiting = [:]
         for slot in pressed.keys.sorted() { end(slot: slot) }
         stopDrawing()
         tipBlocked = touching // the rest of this stroke must not reach the app
@@ -165,6 +175,7 @@ public final class Engine {
     private func leave() {
         guard inRange else { return }
         if penButton != 0 { end(slot: 100 + penButton); penButton = 0 }
+        penChanged = -1
         release()
         drawLine(at: lastTime)
         inRange = false; panFrom = nil; tipBlocked = false
@@ -188,20 +199,27 @@ public final class Engine {
         sink.button(b, down: false, at: position, pressure: 0, clicks: clicks)
     }
 
-    private func handleKeys(_ now: UInt16) {
+    private func handleKeys(_ now: UInt16, at t: Double) {
+        if now != rawKeys { bounces += ((now ^ rawKeys) & (keys ^ rawKeys)).nonzeroBitCount; rawKeys = now }
         guard now != keys else { return }
         for (i, bit) in Report.keyOrder.enumerated() {
             let was = keys >> bit & 1 == 1, isDown = now >> bit & 1 == 1
+            guard was != isDown, t - keyChanged[i] >= Self.bounceTime else { continue }
+            keyChanged[i] = t; keys ^= 1 << bit
             if isDown && !was {
                 let tap = buttons.tabletButtons[i], hold = buttons.holdButtons[i]
-                if hold == .none || identifying { begin(tap, slot: i, time: lastTime) } else { waiting[i] = (lastTime, tap, hold) }
+                if hold == .none || identifying { begin(tap, slot: i, time: t) } else { waiting[i] = (t, tap, hold) }
             }
             if was && !isDown {
-                if let w = waiting[i] { begin(w.tap, slot: i, time: lastTime); waiting[i] = nil }
+                if let w = waiting[i] { begin(w.tap, slot: i, time: t); waiting[i] = nil }
                 end(slot: i)
             }
         }
-        keys = now
+    }
+
+    /// A fixed order, so the same presses always give the same result.
+    private var oldestFirst: [(key: Int, value: (since: Double, tap: Action, hold: Action))] {
+        waiting.isEmpty ? [] : waiting.sorted { ($0.value.since, $0.key) < ($1.value.since, $1.key) }
     }
 
     private func startHold(_ slot: Int, at t: Double) {
@@ -221,7 +239,7 @@ public final class Engine {
     /// Everything that is down ends on its own side. The buttons stay "down" for `onPressed`, but do nothing more.
     private func setDrawing(_ on: Bool, by slot: Int?) {
         release(); drawLine(at: lastTime)
-        for (s, a) in pressed where s != slot { finish(a, slot: s); pressed[s] = Action.none }
+        for (s, a) in pressed.sorted(by: { $0.key < $1.key }) where s != slot { finish(a, slot: s); pressed[s] = Action.none }
         for s in waiting.keys where s != slot { pressed[s] = Action.none; waiting[s] = nil }
         blockTip()
         lastDown = (-1, .zero) // a tap on the sheet and a tap in the app are no double click

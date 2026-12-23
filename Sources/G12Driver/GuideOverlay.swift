@@ -4,36 +4,40 @@ import G12Core
 /// Draws the fine writing area and the straight line preview above all apps. It never takes a click.
 @MainActor
 final class GuideOverlay {
-    private var panel: NSPanel?
-    private let view = GuideView()
+    private let panels = ScreenPanels<GuideView>(level: .statusBar)
 
     func show(_ g: Guide) {
-        guard g != Guide() else { panel?.orderOut(nil); return }
-        // Core Graphics counts from the top of the main screen, AppKit from its bottom.
-        let top = CGDisplayBounds(CGMainDisplayID()).height
-        let all = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
-        func flip(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - all.minX, y: top - p.y - all.minY) }
-        view.area = g.area.map { a in let c = flip(CGPoint(x: a.minX, y: a.maxY)); return NSRect(x: c.x, y: c.y, width: a.width, height: a.height) }
-        view.line = g.from.flatMap { f in g.to.map { (flip(f), flip($0)) } }
-        view.needsDisplay = true
-        let p = panel ?? NSPanel.overlay(level: .statusBar)
-        if panel == nil { panel = p; p.contentView = view }
-        if p.frame != all { p.setFrame(all, display: true) }
-        if !p.isVisible { p.orderFrontRegardless() }
+        guard g != Guide() else { panels.hide(); return }
+        panels.show(on: .infinite) { GuideView() }
+        for (view, screen) in panels.views { view.show(g, from: screen.origin) }
     }
 
+    /// Two shape layers: the graphics chip moves them, so the line follows the pen without drawing the whole screen.
     private final class GuideView: NSView {
-        var area: NSRect?, line: (CGPoint, CGPoint)?
-        override func draw(_ dirty: NSRect) {
-            if let area {
-                let box = NSBezierPath(roundedRect: area.insetBy(dx: -3, dy: -3), xRadius: 6, yRadius: 6)
-                NSColor.controlAccentColor.withAlphaComponent(0.8).setStroke(); box.lineWidth = 2; box.stroke()
+        private let box = CAShapeLayer(), line = CAShapeLayer()
+        override var isFlipped: Bool { true }
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            for l in [box, line] {
+                l.fillColor = nil; l.lineCap = .round
+                l.actions = ["path": NSNull()]
+                l.contentsScale = 2
+                layer?.addSublayer(l)
             }
-            if let (a, b) = line {
-                let path = NSBezierPath(); path.move(to: a); path.line(to: b)
-                path.lineCapStyle = .round; path.lineWidth = 2.5
-                NSColor.controlAccentColor.setStroke(); path.stroke()
-            }
+            box.strokeColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor; box.lineWidth = 2
+            line.strokeColor = NSColor.controlAccentColor.cgColor; line.lineWidth = 2.5
+        }
+        required init?(coder: NSCoder) { nil }
+
+        func show(_ g: Guide, from o: CGPoint) {
+            let area = g.area.map { CGPath(roundedRect: $0.offsetBy(dx: -o.x, dy: -o.y).insetBy(dx: -3, dy: -3), cornerWidth: 6, cornerHeight: 6, transform: nil) }
+            if box.path != area { box.path = area }
+            guard let a = g.from, let b = g.to else { line.path = nil; return }
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: a.x - o.x, y: a.y - o.y)); p.addLine(to: CGPoint(x: b.x - o.x, y: b.y - o.y))
+            line.path = p
         }
     }
 }

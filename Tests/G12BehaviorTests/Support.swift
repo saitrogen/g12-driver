@@ -103,6 +103,13 @@ final class Rig {
     var actions: [(Int, Action)] = []
     var guides: [Guide] = []
     var autoTick = true
+    /// Call `tick` only while the engine asks for it (rule 27).
+    var gated = false
+    /// Waits until 30 ms after the last change of the same button, so that it is not a bounce (rule 23).
+    var settles = true
+    private var changed: [Int: Double] = [:], sentPen = 0
+    /// Set when a tick did something while `needsTick` was false (rule 27).
+    var idleTick: String?
     private var nextTick = 10.0
 
     /// Buttons do nothing unless given; no smoothing or steadiness unless changed.
@@ -122,21 +129,36 @@ final class Rig {
         engine.onAction = { [unowned self] in actions.append(($0, $1)) }
         engine.onGuide = { [unowned self] in guides.append($0) }
     }
+    private var callbacks: [Int] { [rec.events.count, pressed.count, actions.count, guides.count] }
     var events: [Ev] { rec.events }
     var draws: [Ev] { rec.events.filter(\.isDraw) }
     var guide: Guide { guides.last ?? Guide() }
     func clear() { rec.events = []; pressed = []; actions = [] }
     var here: CGPoint { engine.mapping.point(x: x, y: y) }
 
+    private func settle(_ buttons: [Int]) {
+        guard settles else { return }
+        let ready = buttons.compactMap { changed[$0] }.max().map { $0 + 0.03 } ?? 0
+        if ready > t { quiet(ready - t) }
+    }
     private func ticks(to end: Double) {
         guard autoTick else { return }
-        while nextTick <= end { if nextTick >= t { engine.tick(at: nextTick) }; nextTick += 0.025 }
+while nextTick <= end {
+            if nextTick >= t, !gated || engine.needsTick {
+                let idle = !engine.needsTick, before = callbacks
+                engine.tick(at: nextTick)
+                if idle, callbacks != before { idleTick = idleTick ?? "tick at \(nextTick) did something while needsTick was false" }
+            }
+            nextTick += 0.025
+        }
     }
     private func send() { engine.handle(Report(bytes(x: x, y: y, raw: raw, slots: slots, pen: pen))!, at: t) }
 
     /// One pen report, 6 ms after the last event.
     func report(_ nx: Int? = nil, _ ny: Int? = nil, raw r: Int? = nil) {
+        if pen != sentPen { settle([100]) }
         ticks(to: t + 0.006); t += 0.006
+        if pen != sentPen { changed[100] = t; sentPen = pen }
         if let nx { x = nx }; if let ny { y = ny }; if let r { raw = r }
         send()
     }
@@ -152,8 +174,14 @@ final class Rig {
     func quiet(_ seconds: Double) { let end = t + seconds; ticks(to: end); t = end }
     func leave() { quiet(0.2) }
     /// Tablet button report: repeats the last pen data, sent only on a change.
-    func down(_ s: Int...) { ticks(to: t + 0.001); t += 0.001; slots.formUnion(s); send() }
-    func up(_ s: Int...) { ticks(to: t + 0.001); t += 0.001; slots.subtract(s); send() }
+    func down(_ s: Int...) {
+        settle(s); ticks(to: t + 0.001); t += 0.001; for b in s { changed[b] = t }
+        slots.formUnion(s); send()
+    }
+    func up(_ s: Int...) {
+        settle(s); ticks(to: t + 0.001); t += 0.001; for b in s { changed[b] = t }
+        slots.subtract(s); send()
+    }
     func set(_ change: (inout Settings) -> Void) { change(&settings); engine.settings = settings }
     var dump: String { events.map(\.description).joined(separator: "\n") }
 }
