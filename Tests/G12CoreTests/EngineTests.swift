@@ -256,4 +256,117 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(Action.key(code: 6, flags: 0, label: "Z").title, "Z"); XCTAssertNil(Action.key(code: 6, flags: 0, label: "Z").shortcut)
         XCTAssertEqual(Action.key(code: 6, flags: 0, label: "Z", name: "").title, "Z")
     }
+
+    // MARK: 1.4
+
+    /// A report with tablet button 1 (hardware bit 9) down.
+    func keyDown(x: Int = 2000, y: Int = 2000, raw: Int = 1576) -> Report { var r = report(x: x, y: y, raw: raw); r.keys = 1 << 9; return r }
+
+    func testShortPressAndHold() {
+        let (e, sink) = engine { $0.tabletButtons[0] = .key(code: 1, flags: 0, label: ""); $0.holdButtons[0] = .key(code: 2, flags: 0, label: "") }
+        var did: [Action] = [], down: [Set<Int>] = []
+        e.onAction = { did.append($1) }; e.onPressed = { down.append($0) }
+        e.handle(keyDown(), at: 0); e.tick(at: 0.1); XCTAssertTrue(sink.log.filter { $0.hasPrefix("key") }.isEmpty)
+        e.handle(report(), at: 0.15)
+        XCTAssertEqual(sink.log.filter { $0.hasPrefix("key") }, ["key 1 down", "key 1 up"])
+        e.handle(keyDown(), at: 1); e.tick(at: 1.35); e.tick(at: 1.4); e.handle(report(), at: 2)
+        XCTAssertEqual(sink.log.filter { $0.hasPrefix("key") }, ["key 1 down", "key 1 up", "key 2 down", "key 2 up"])
+        XCTAssertEqual(did.count, 2); XCTAssertEqual(down, [[0], [], [0], []], "one press must not flicker")
+    }
+
+    func testButtonWithoutHoldActsAtOnce() {
+        let (e, sink) = engine { $0.tabletButtons[0] = .scrollUp; $0.holdButtons[0] = .none }
+        e.handle(keyDown(), at: 0); XCTAssertEqual(sink.log.last, "scroll 3")
+    }
+
+    func testPauseDropsWaitingButton() {
+        let (e, sink) = engine { $0.holdButtons[0] = .scrollUp }
+        e.handle(keyDown(), at: 0); e.reset(); e.tick(at: 1)
+        XCTAssertTrue(sink.log.filter { $0 != "enter" && $0 != "leave" }.isEmpty); XCTAssertTrue(e.reported.isEmpty)
+    }
+
+    func testStraightLine() {
+        let (e, sink) = engine { $0.holdButtons[0] = .straightLine }
+        e.handle(keyDown(), at: 0)
+        // The pen touches before the hold time is over: it counts as a hold at once. The hand shakes on the way.
+        for i in 0...30 { e.handle(keyDown(x: 2000 + i * 20, y: 2000 + (i % 3) * 9, raw: 1200), at: 0.05 + Double(i) * 0.006) }
+        XCTAssertEqual(sink.log, ["enter"], "the app sees nothing before the pen lifts"); XCTAssertNotNil(e.guide.to)
+        sink.moves = []; sink.pressures = []
+        e.handle(keyDown(x: 2600), at: 0.3)
+        XCTAssertEqual(sink.log, ["enter", "left down 1", "left up 1"])
+        let line = sink.moves.dropFirst(), start = e.mapping.point(x: 2000, y: 2000), end = e.mapping.point(x: 2600, y: 2000)
+        XCTAssertTrue(line.allSatisfy { abs($0.y - start.y) < 0.001 }, "level")
+        XCTAssertEqual(line.last!.x, end.x, accuracy: 0.001); XCTAssertEqual(Set(sink.pressures).count, 1)
+        XCTAssertEqual(e.guide, Guide())
+        e.handle(report(x: 2600), at: 0.31); e.handle(report(x: 2600, raw: 1200), at: 1)
+        XCTAssertEqual(sink.log.last, "left down 1", "normal writing after the button is released")
+    }
+
+    func testStraightLineEndsWhenPenLeaves() {
+        let (e, sink) = engine { $0.tabletButtons[0] = .straightLine; $0.holdButtons[0] = .none }
+        for i in 0...10 { e.handle(keyDown(x: 2000 + i * 20, y: 2000 + i * 20, raw: 1200), at: Double(i) * 0.006) }
+        e.tick(at: 1)
+        XCTAssertEqual(sink.log, ["enter", "left down 1", "left up 1", "leave"]); XCTAssertEqual(e.guide, Guide())
+    }
+
+    func testFineWriting() {
+        let (e, sink) = engine { $0.tabletButtons[0] = .fineArea; $0.holdButtons[0] = .none }
+        e.handle(report(), at: 0); let start = e.position
+        e.handle(keyDown(), at: 0.006); XCTAssertEqual(e.position, start, "the pen point must not jump")
+        e.handle(keyDown(x: 2010, raw: 1200), at: 0.012)
+        for i in 1...10 { e.handle(keyDown(x: 2010 + i * 40, raw: 1200), at: 0.012 + Double(i) * 0.006) }
+        let full = e.mapping.point(x: 2410, y: 2000).x - start.x
+        XCTAssertEqual(e.guide.area!.width, screen.width * 0.35, accuracy: 0.001); XCTAssertTrue(screen.contains(e.guide.area!))
+        XCTAssertEqual(e.position.x - start.x, full * 0.35, accuracy: 3)
+        // Release the button with the tip still down: the line ends, and no line jumps across the page.
+        let before = sink.pressures.count
+        e.handle(report(x: 2410, raw: 1200), at: 0.09); e.handle(report(x: 2420, raw: 1200), at: 0.096)
+        XCTAssertEqual(sink.log, ["enter", "left down 1", "left up 1"]); XCTAssertEqual(sink.pressures.count, before)
+        XCTAssertNil(e.guide.area)
+    }
+
+    func testHoldActionsInGroupsAndOldFiles() throws {
+        for p in Preset.allCases { XCTAssertEqual(p.holdButtons.count, 12) }
+        var s = Settings()
+        XCTAssertEqual(s.resolved(for: "org.oe-f.OpenBoard").holdButtons, Preset.writing.holdButtons)
+        s.profiles[0].tabletButtons[4] = .nextScreen; s.profiles[0].holdButtons[4] = nil
+        XCTAssertEqual(s.resolved(for: "org.oe-f.OpenBoard").holdButtons[4], .none, "not Page Up from the other apps")
+        // A file from version 1.3, where the user changed one button.
+        var file = try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as! [String: Any]
+        file["holdButtons"] = nil
+        file["profiles"] = (file["profiles"] as! [[String: Any]]).map { var p = $0; p["holdButtons"] = nil; return p }
+        let loaded = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: file))
+        XCTAssertEqual(loaded.holdButtons, Preset.general.holdButtons)
+        XCTAssertEqual(loaded.profiles[0].holdButtons[2], .straightLine); XCTAssertNil(loaded.profiles[0].holdButtons[4])
+    }
+
+    // MARK: 2.0
+
+    func testTouchBeforeHoldTimeDrawsOnTheSheetOnly() {
+        let (e, sink) = engine { $0.holdButtons[0] = .drawOnScreen }
+        var sheet = InkSheet(); e.onInk = { s, _ in sheet = s }
+        e.handle(report(), at: 0); e.handle(keyDown(), at: 0.006)
+        for i in 0..<10 { e.handle(keyDown(x: 2000 + i * 30, raw: 1200), at: 0.02 + Double(i) * 0.006) }
+        e.handle(keyDown(x: 2300), at: 0.09)
+        XCTAssertTrue(e.drawing); XCTAssertEqual(sheet.strokes.count, 1); XCTAssertEqual(sink.log, ["enter"])
+    }
+
+    func testResetWithTipDownDoesNotClickAfterwards() {
+        let (e, sink) = engine { $0.tabletButtons[0] = .drawOnScreen; $0.holdButtons[0] = .none }
+        e.handle(keyDown(), at: 0); e.handle(report(), at: 0.006); e.handle(report(raw: 1200), at: 0.012); e.reset()
+        for i in 1...5 { e.handle(report(x: 2000 + i * 20, raw: 1200), at: 0.012 + Double(i) * 0.006) }
+        XCTAssertFalse(sink.log.contains("left down 1"))
+        e.handle(report(), at: 0.05); e.handle(report(raw: 1200), at: 0.056); XCTAssertEqual(sink.log.last, "left down 1")
+    }
+
+    func testOlderSettingsGetTheDrawingButton() throws {
+        var file = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Settings())) as! [String: Any]
+        file["version"] = nil
+        let none = ["none": [String: Any]()]
+        var holds = file["holdButtons"] as! [Any]; holds[1] = none; file["holdButtons"] = holds
+        file["profiles"] = (file["profiles"] as! [[String: Any]]).map { p in var p = p, h = p["holdButtons"] as! [Any]; h[1] = none; p["holdButtons"] = h; return p }
+        let s = try JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: file))
+        XCTAssertEqual(s, Settings())
+        for app in ["org.oe-f.OpenBoard", "com.apple.Safari", "com.microsoft.VSCode", "com.apple.Preview"] { XCTAssertEqual(s.resolved(for: app).holdButtons[1], .drawOnScreen) }
+    }
 }

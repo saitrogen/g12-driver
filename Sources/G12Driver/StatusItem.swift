@@ -87,6 +87,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if !model.canRead { add("Allow Input Monitoring…") { $0.openInputMonitoring() } }
         if model.needsRestart { add("Restart G12 Driver") { $0.restart() } }
         menu.addItem(.separator())
+        if model.drawing { add("Stop Drawing") { $0.stopDrawing() } }
         add("Show Button Names", on: model.settings.showsNames) { $0.settings.showsNames.toggle() }
         add("Pause", on: model.paused) { $0.paused.toggle() }
         add("Settings…", key: ",") { _ in Self.openSettings() }
@@ -114,7 +115,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
 struct ButtonMap: View {
     @ObservedObject var model: Model
     var body: some View {
-        let s = model.settings.resolved(for: model.frontApp)
+        let s = model.buttons
         VStack(spacing: 12) {
             HStack(spacing: 8) {
                 if let icon = model.frontIcon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
@@ -123,7 +124,7 @@ struct ButtonMap: View {
                 Spacer()
                 if !model.working { Text(model.status).font(.callout).foregroundStyle(.orange) }
             }
-            TabletPicture(action: { $0 > 100 ? s.penButtons[$0 - 101] : s.tabletButtons[$0] }, pressed: model.pressed, selected: .constant(-1))
+            TabletPicture(action: { $0 > 100 ? s.penButtons[$0 - 101] : s.tabletButtons[$0] }, hold: { s.holdButtons[$0] }, pressed: model.pressed, selected: .constant(-1), drawing: model.drawing)
         }
         .foregroundStyle(.white)
         .frame(width: 580).padding(16)

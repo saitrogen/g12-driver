@@ -26,6 +26,10 @@ final class Model: ObservableObject {
 
     private let tablet: Tablet
     private let hint = Hint()
+    private let guides = GuideOverlay()
+    private let ink = InkOverlay()
+    /// The pen draws on the clear sheet.
+    @Published private(set) var drawing = false
     @Published private(set) var frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     private var lastStatus = ""
     private static let file = URL.applicationSupportDirectory.appending(path: "G12 Driver/settings.json")
@@ -36,7 +40,23 @@ final class Model: ObservableObject {
         tablet = Tablet(settings: s, mapping: Mapping(settings: s, screen: Self.bounds(s)))
         tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c } }
         tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f } }
-        tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.buttonsChanged(p) } }
+        tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.pressed = p } }
+        tablet.onAction = { [weak self] slot, a in
+            MainActor.assumeIsolated {
+                guard let self, self.settings.showsNames else { return }
+                self.hint.show(slot: slot, action: a, group: self.groupName)
+            }
+        }
+        tablet.onGuide = { [guides] g in MainActor.assumeIsolated { guides.show(g) } }
+        tablet.onDrawing = { [weak self] on in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.drawing = on
+                if on { self.ink.start(on: Self.bounds(self.settings)) } else { self.ink.stop() }
+                self.apply()
+            }
+        }
+        tablet.onInk = { [weak self] s, t in MainActor.assumeIsolated { if let self, self.drawing { self.ink.show(s, time: t) } } }
         tablet.onNextScreen = { [weak self] in MainActor.assumeIsolated { self?.useNextScreen() } }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -78,19 +98,29 @@ final class Model: ObservableObject {
         if login != startsAtLogin { startsAtLogin = login }
     }
 
+    func stopDrawing() { tablet.stopDrawing() }
+
     private func apply() {
+        if drawing { ink.place(on: Self.bounds(settings)) }
         tablet.apply(settings: settings.resolved(for: frontApp), mapping: Mapping(settings: settings, screen: Self.bounds(settings)),
                      paused: paused || oldDriverRunning || !trusted, identifying: identifying)
     }
 
     /// In the Buttons tab, a pressed button lights up in the picture and does nothing else.
-    private var identifying: Bool { tab == .buttons && frontApp == Bundle.main.bundleIdentifier }
+    private var identifying: Bool { tab == .buttons && frontApp == Bundle.main.bundleIdentifier && !drawing }
     var needsRestart: Bool { !trusted || !canRead || openFailed }
     private var front: NSRunningApplication? { frontApp.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first } }
     var frontName: String { front?.localizedName ?? "No app" }
     var frontIcon: NSImage? { front?.icon }
     /// The button group in use now.
-    var groupName: String { settings.profile(for: frontApp)?.name ?? "All other apps" }
+    var groupName: String { drawing ? "Drawing on the screen" : settings.profile(for: frontApp)?.name ?? "All other apps" }
+
+    /// The buttons that work now.
+    var buttons: Settings.ButtonSet {
+        if drawing { return Settings.inkSet }
+        let s = settings.resolved(for: frontApp)
+        return .init(penButtons: s.penButtons, tabletButtons: s.tabletButtons, holdButtons: s.holdButtons)
+    }
 
     private static func inputAllowed() -> Bool { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted }
 
@@ -151,13 +181,6 @@ final class Model: ObservableObject {
         let id = UUID().uuidString
         settings.profiles.append(Profile(id: id, name: "New Group", apps: []))
         return id
-    }
-
-    private func buttonsChanged(_ now: Set<Int>) {
-        let new = now.subtracting(pressed).filter { $0 < 12 }.min()
-        pressed = now
-        guard let new, settings.showsNames, !identifying else { return }
-        hint.show(slot: new, action: settings.resolved(for: frontApp).tabletButtons[new], group: groupName)
     }
 
     // MARK: Displays

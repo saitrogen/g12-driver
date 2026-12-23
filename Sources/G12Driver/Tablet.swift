@@ -8,6 +8,10 @@ final class Tablet: @unchecked Sendable {
     var onConnection: (@Sendable (Bool) -> Void)?
     var onOpenError: (@Sendable (Bool) -> Void)?
     var onPressed: (@Sendable (Set<Int>) -> Void)?
+    var onAction: (@Sendable (Int, Action) -> Void)?
+    var onGuide: (@Sendable (Guide) -> Void)?
+    var onDrawing: (@Sendable (Bool) -> Void)?
+    var onInk: (@Sendable (InkSheet, Double) -> Void)?
     var onNextScreen: (@Sendable () -> Void)?
 
     private let sink = SystemEvents()
@@ -23,6 +27,10 @@ final class Tablet: @unchecked Sendable {
     init(settings: Settings, mapping: Mapping) {
         engine = Engine(settings: settings, mapping: mapping, sink: sink)
         engine.onPressed = { [self] s in DispatchQueue.main.async { [self] in onPressed?(s) } }
+        engine.onAction = { [self] slot, a in DispatchQueue.main.async { [self] in onAction?(slot, a) } }
+        engine.onGuide = { [self] g in DispatchQueue.main.async { [self] in onGuide?(g) } }
+        engine.onDrawing = { [self] on in DispatchQueue.main.async { [self] in onDrawing?(on) } }
+        engine.onInk = { [self] s, t in DispatchQueue.main.async { [self] in onInk?(s, t) } }
         sink.onNextScreen = { [self] in DispatchQueue.main.async { [self] in onNextScreen?() } }
         let thread = Thread { [self] in run() }
         thread.qualityOfService = .userInteractive
@@ -44,6 +52,7 @@ final class Tablet: @unchecked Sendable {
         perform { [self] in IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)); open() }
     }
 
+    func stopDrawing() { perform { [self] in engine.stopDrawing() } }
     func willSleep() { perform { [self] in engine.reset() } }
     /// The tablet can lose its mode during sleep, so it gets the start command again.
     func didWake() { perform { [self] in Log.write("Mac woke up, \(devices.count) tablet interfaces"); gotData = false; devices.forEach(start) } }

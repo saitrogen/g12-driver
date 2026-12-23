@@ -5,8 +5,11 @@ import G12Core
 struct TabletPicture: View {
     /// What a slot does. Slots: 0-11 = tablet, 101 and 102 = pen (lower, upper).
     let action: (Int) -> Action
+    /// What a tablet button does when it stays down. .none = nothing special.
+    let hold: (Int) -> Action
     let pressed: Set<Int>
     @Binding var selected: Int
+    var drawing = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -26,8 +29,8 @@ struct TabletPicture: View {
     }
 
     private func key(_ slot: Int) -> some View {
-        Button { selected = slot } label: { KeyFace(action: action(slot), pressed: pressed.contains(slot), selected: selected == slot).frame(width: 112) }
-            .buttonStyle(.plain).accessibilityLabel("Tablet button \(slot + 1): \(action(slot).title)")
+        Button { selected = slot } label: { KeyFace(action: action(slot), hold: hold(slot), done: drawing, pressed: pressed.contains(slot), selected: selected == slot).frame(width: 118) }
+            .buttonStyle(.plain).accessibilityLabel("Tablet button \(slot + 1): \(action(slot).title)\(hold(slot) == .none ? "" : ", hold: \(hold(slot).title)")")
     }
 
     private var writingArea: some View {
@@ -52,11 +55,16 @@ struct TabletPicture: View {
 }
 
 private struct KeyFace: View {
-    let action: Action, pressed: Bool, selected: Bool
+    let action: Action
+    var hold = Action.none
+    /// While drawing, the same action ends the drawing.
+    var done = false
+    let pressed: Bool, selected: Bool
     var body: some View {
         VStack(spacing: 0) {
-            Text(action.title).font(.system(size: 11, weight: .medium)).foregroundStyle(action == .none ? .white.opacity(0.4) : .white)
-            if let s = action.shortcut { Text(s).font(.system(size: 9)).foregroundStyle(.white.opacity(0.6)) }
+            Text(done && action == .drawOnScreen ? "Done" : action.title).font(.system(size: 11, weight: .medium)).foregroundStyle(action == .none ? .white.opacity(0.4) : .white)
+            if hold != .none { Text("Hold: \(done && hold == .drawOnScreen ? "Done" : hold.title)").font(.system(size: 9.5)).foregroundStyle(pressed ? .white : Color(red: 0.55, green: 0.78, blue: 1)) }
+            else if let s = action.shortcut { Text(s).font(.system(size: 9)).foregroundStyle(.white.opacity(0.6)) }
         }
         .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

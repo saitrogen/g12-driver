@@ -41,7 +41,7 @@ struct SettingsView: View {
             area.tabItem { Label("Area", systemImage: "rectangle.dashed") }.tag(Model.Tab.area)
             pen.tabItem { Label("Pen", systemImage: "pencil.tip") }.tag(Model.Tab.pen)
         }
-        .formStyle(.grouped).frame(width: 660, height: 680)
+        .formStyle(.grouped).frame(width: 660, height: 740)
     }
 
     private var general: some View {
@@ -54,6 +54,9 @@ struct SettingsView: View {
             Section {
                 Toggle("Show button names on the screen", isOn: $model.settings.showsNames)
             } footer: { Note("When you press a tablet button, its name appears for a moment at the bottom of the screen. To see all buttons, point at the pen icon in the menu bar. If the app hides the menu bar, as OpenBoard does, push the pointer against the top edge of the screen.") }
+            Section {
+                LabeledContent("Draw on top of any app", value: "Hold row 1, right")
+            } footer: { Note("The pen then draws on a clear sheet, and the app below gets nothing from it. The tablet buttons become drawing tools. Press the bottom right button when you are done.") }
             Section("Permissions") {
                 permission("Accessibility", model.trusted, "moves the cursor and presses keys")
                 permission("Input Monitoring", model.canRead, "reads the tablet")
@@ -96,6 +99,15 @@ struct SettingsView: View {
         }
     }
 
+    private func hold(_ slot: Int) -> Action {
+        guard let g = groupIndex else { return model.settings.holdButtons[slot] }
+        let p = model.settings.profiles[g]
+        return p.holdButtons[slot] ?? (p.tabletButtons[slot] == nil ? model.settings.holdButtons[slot] : .none)
+    }
+    private func setHold(_ slot: Int, _ a: Action) {
+        if let g = groupIndex { model.settings.profiles[g].holdButtons[slot] = a } else { model.settings.holdButtons[slot] = a }
+    }
+
     private var buttons: some View {
         Form {
             Section {
@@ -112,7 +124,7 @@ struct SettingsView: View {
                 if let g = groupIndex { groupRows(g) }
             }
             Section {
-                TabletPicture(action: { own($0) ?? shared($0) }, pressed: model.pressed, selected: $slot).listRowInsets(EdgeInsets())
+                TabletPicture(action: { own($0) ?? shared($0) }, hold: hold, pressed: model.pressed, selected: $slot).listRowInsets(EdgeInsets())
             } footer: { Note("Press a button on the tablet or pen to select it here. Buttons do nothing else while this tab is open.") }
             Section {
                 ActionRow(name: slotName, action: Binding(get: { own(slot) }, set: { set(slot, $0) }), shared: groupIndex == nil ? nil : shared(slot))
@@ -120,6 +132,15 @@ struct SettingsView: View {
                 if case let .key(code, flags, label, name) = own(slot) {
                     TextField("Name", text: Binding(get: { name ?? "" }, set: { set(slot, .key(code: code, flags: flags, label: label, name: $0)) }), prompt: Text(label))
                 }
+            }
+            if slot < 12 {
+                Section {
+                    ActionRow(name: "When you hold it", action: Binding(get: { hold(slot) }, set: { setHold(slot, $0 ?? .none) }), shared: nil)
+                        .id("hold-\(group ?? "")-\(slot)")
+                    if case let .key(code, flags, label, name) = hold(slot) {
+                        TextField("Name", text: Binding(get: { name ?? "" }, set: { setHold(slot, .key(code: code, flags: flags, label: label, name: $0)) }), prompt: Text(label))
+                    }
+                } footer: { Note("Straight Line and Fine Writing work while you hold the button and write with the pen.") }
             }
         }
         .onChange(of: model.pressed) { old, now in if let s = now.subtracting(old).first { slot = s } }
@@ -136,7 +157,7 @@ struct SettingsView: View {
     private func use(_ p: Preset) {
         if let g = groupIndex { model.settings.profiles[g].apply(p) } else {
             var s = model.settings
-            s.tabletButtons = p.tabletButtons
+            s.tabletButtons = p.tabletButtons; s.holdButtons = p.holdButtons
             s.penButtons = zip(p.penButtons, s.penButtons).map { $0 ?? $1 }
             model.settings = s
         }
@@ -226,10 +247,10 @@ struct ActionRow: View {
                 Button("Record Shortcut…") { start() }
                 Divider()
                 ForEach(Preset.allCases) { p in
-                    Menu(p.rawValue) { ForEach(p.tabletButtons, id: \.self) { a in Button(a.shortcut.map { "\(a.title)  \($0)" } ?? a.title) { action = a } } }
+                    Menu(p.rawValue) { ForEach(p.tabletButtons + p.holdButtons.filter { if case .key = $0 { true } else { false } }, id: \.self) { a in Button(a.shortcut.map { "\(a.title)  \($0)" } ?? a.title) { action = a } } }
                 }
                 Divider()
-                ForEach([Action.rightClick, .middleClick, .scrollUp, .scrollDown, .holdToScroll, .nextScreen], id: \.self) { a in
+                ForEach([Action.rightClick, .middleClick, .scrollUp, .scrollDown, .holdToScroll, .nextScreen, .straightLine, .fineArea, .drawOnScreen], id: \.self) { a in
                     Button(a.title) { action = a }
                 }
                 Divider()

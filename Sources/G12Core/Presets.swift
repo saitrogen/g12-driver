@@ -48,6 +48,29 @@ public enum Preset: String, CaseIterable, Identifiable {
         }
     }
 
+    /// What each button does when it stays down.
+    public var holdButtons: [Action] {
+        let held: [Int: Action] = switch self {
+        case .general: [4: .press("Page Up", "Page Up", 116, 0), 5: .press("Page Down", "Page Down", 121, 0), 6: Self.actualSize, 7: .fineArea]
+        case .writing: [
+            2: .straightLine, 4: .press("Laser Pointer", "⌘G", 5, cmd), 5: .press("Text", "⌘K", 40, cmd),
+            6: .press("Color 3", "3", 20, 0), 7: .press("Color 4", "4", 21, 0),
+            8: .press("First Page", "Home", 115, 0), 9: .press("Last Page", "End", 119, 0),
+            10: Self.actualSize, 11: .fineArea]
+        case .browsing: [2: .press("Top of Page", "Home", 115, 0), 3: .press("End of Page", "End", 119, 0), 10: Self.actualSize, 11: .fineArea]
+        case .coding: [
+            4: .press("Format File", "⇧⌥F", 3, shift | option), 6: .press("Go Forward", "⌃⇧-", 27, ctrl | shift),
+            7: .press("Find Uses", "⇧F12", 111, fn | shift), 8: .press("Search All Files", "⇧⌘F", 3, cmd | shift)]
+        case .drawing: [2: .straightLine, 10: Self.actualSize, 11: .fineArea]
+        }
+        return (0..<12).map { held[$0] ?? ($0 == 1 ? .drawOnScreen : .none) } // the same button in every app
+    }
+
+    /// Hold actions for buttons from an older version: only where the short press is still the one from this set.
+    func holds(for taps: [Action?]) -> [Action?] {
+        (0..<12).map { i in taps.count == 12 && taps[i] == tabletButtons[i] ? holdButtons[i] : nil }
+    }
+
     /// Lower, upper. nil = same as everywhere else.
     public var penButtons: [Action?] {
         switch self {
@@ -80,13 +103,14 @@ public enum Preset: String, CaseIterable, Identifiable {
     static let openBoardZoomIn = Action.press("Zoom In", "⌘+", 69, cmd)
     /// Version 1.2 saved this one. It does nothing in OpenBoard.
     static let badZoomIn = Action.press("Zoom In", "⇧⌘=", 24, cmd | shift)
+    private static let actualSize = Action.press("Actual Size", "⌘0", 29, cmd)
     private static let undo = Action.press("Undo", "⌘Z", 6, cmd), redo = Action.press("Redo", "⇧⌘Z", 6, cmd | shift)
     private static let copy = Action.press("Copy", "⌘C", 8, cmd), paste = Action.press("Paste", "⌘V", 9, cmd), save = Action.press("Save", "⌘S", 1, cmd)
     private static let zoomIn = Action.press("Zoom In", "⌘=", 24, cmd), zoomOut = Action.press("Zoom Out", "⌘-", 27, cmd)
 }
 
 private let cmd = CGEventFlags.maskCommand.rawValue, shift = CGEventFlags.maskShift.rawValue
-private let ctrl = CGEventFlags.maskControl.rawValue, fn = CGEventFlags.maskSecondaryFn.rawValue
+private let ctrl = CGEventFlags.maskControl.rawValue, fn = CGEventFlags.maskSecondaryFn.rawValue, option = CGEventFlags.maskAlternate.rawValue
 
 extension Action {
     static func press(_ name: String, _ label: String, _ code: UInt16, _ flags: UInt64) -> Action {
@@ -103,6 +127,23 @@ extension Action {
         case .scrollDown: "Scroll Down"
         case .holdToScroll: "Hold to Scroll"
         case .nextScreen: "Next Screen"
+        case .straightLine: "Straight Line"
+        case .fineArea: "Fine Writing"
+        case .drawOnScreen: "Draw on Screen"
+        case let .ink(c):
+            switch c {
+            case .undo: "Undo"
+            case .redo: "Redo"
+            case .pen: "Pen"
+            case .eraser: "Eraser"
+            case .marker: "Marker"
+            case .fading: "Fading Ink"
+            case .red: "Red"
+            case .blue: "Blue"
+            case .thinner: "Thinner"
+            case .thicker: "Thicker"
+            case .clear: "Clear All"
+            }
         case let .key(_, _, label, name): name.flatMap { $0.isEmpty ? nil : $0 } ?? label
         }
     }
