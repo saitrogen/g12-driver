@@ -3,61 +3,162 @@ import G12Core
 
 @main
 struct G12App: App {
-    @StateObject private var model = Model()
-
-    var body: some Scene {
-        MenuBarExtra("G12 Tablet", systemImage: model.working ? "pencil.tip.crop.circle" : "pencil.tip.crop.circle.badge.minus") {
-            MenuContent(model: model)
-        }
-        SwiftUI.Settings { SettingsView(model: model) }
-    }
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    var body: some Scene { SwiftUI.Settings { SettingsView(model: delegate.model) } }
 }
 
-struct MenuContent: View {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = Model()
+    private var status: StatusItem?
+    func applicationDidFinishLaunching(_ n: Notification) { status = StatusItem(model: model) }
+    /// The user opens the app again from Finder.
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { StatusItem.openSettings(); return false }
+}
+
+/// One button for each problem that the user can fix.
+struct FixButtons: View {
     @ObservedObject var model: Model
-    @Environment(\.openSettings) private var openSettings
     var body: some View {
-        Text(model.status)
         if model.oldDriverRunning { Button("Quit Old Driver") { model.quitOldDriver() } }
         if !model.trusted { Button("Allow Accessibility…") { model.askForPermission() } }
-        Divider()
-        Toggle("Pause", isOn: $model.paused)
-        Button("Settings…") { NSApp.activate(ignoringOtherApps: true); openSettings() }.keyboardShortcut(",")
-        Divider()
-        Button("Quit G12 Driver") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        if !model.canRead { Button("Allow Input Monitoring…") { model.openInputMonitoring() } }
+        if model.needsRestart { Button("Restart G12 Driver") { model.restart() } }
     }
 }
 
 struct SettingsView: View {
     @ObservedObject var model: Model
+    @State private var group: String?
+    @State private var slot = 0
+    @State private var page = 0
+    @State private var pressure = 0.0
+
     var body: some View {
-        TabView {
-            general.tabItem { Label("General", systemImage: "gearshape") }
-            buttons.tabItem { Label("Buttons", systemImage: "button.programmable") }
-            area.tabItem { Label("Area", systemImage: "rectangle.dashed") }
-            pen.tabItem { Label("Pen", systemImage: "pencil.tip") }
+        TabView(selection: $model.tab) {
+            general.tabItem { Label("General", systemImage: "gearshape") }.tag(Model.Tab.general)
+            buttons.tabItem { Label("Buttons", systemImage: "button.programmable") }.tag(Model.Tab.buttons)
+            area.tabItem { Label("Area", systemImage: "rectangle.dashed") }.tag(Model.Tab.area)
+            pen.tabItem { Label("Pen", systemImage: "pencil.tip") }.tag(Model.Tab.pen)
         }
-        .formStyle(.grouped).frame(width: 460, height: 440)
+        .formStyle(.grouped).frame(width: 660, height: 680)
     }
 
     private var general: some View {
         Form {
-            LabeledContent("Status", value: model.status)
-            if model.oldDriverRunning { Button("Quit Old Driver") { model.quitOldDriver() } }
-            if !model.trusted { Button("Allow Accessibility…") { model.askForPermission() } }
-            Toggle("Start at login", isOn: Binding(get: { model.startsAtLogin }, set: { model.setStartsAtLogin($0) }))
+            Section {
+                LabeledContent("Status", value: model.status)
+                FixButtons(model: model)
+                Toggle("Start at login", isOn: Binding(get: { model.startsAtLogin }, set: { model.setStartsAtLogin($0) }))
+            }
+            Section {
+                Toggle("Show button names on the screen", isOn: $model.settings.showsNames)
+            } footer: { Note("When you press a tablet button, its name appears for a moment at the bottom of the screen. To see all buttons, point at the pen icon in the menu bar. If the app hides the menu bar, as OpenBoard does, push the pointer against the top edge of the screen.") }
+            Section("Permissions") {
+                permission("Accessibility", model.trusted, "moves the cursor and presses keys")
+                permission("Input Monitoring", model.canRead, "reads the tablet")
+            }
+            Section("Settings backup") {
+                HStack { Button("Save Backup…") { model.exportSettings() }; Button("Load Backup…") { model.importSettings() } }
+            }
+            Section {
+                LabeledContent("Version", value: Model.version)
+                Button("Show Log") { model.showLog() }
+            }
             if let m = model.message { Text(m).foregroundStyle(.red) }
+        }
+    }
+
+    private func permission(_ name: String, _ on: Bool, _ use: String) -> some View {
+        LabeledContent {
+            Label(on ? "On" : "Off", systemImage: on ? "checkmark.circle.fill" : "xmark.circle.fill").foregroundStyle(on ? .green : .red)
+        } label: { Text(name); Text(use) }
+    }
+
+    // MARK: Buttons
+
+    /// nil = all other apps. The group can disappear when a backup is loaded.
+    private var groupIndex: Int? { model.settings.profiles.firstIndex { $0.id == group } }
+
+    private func shared(_ slot: Int) -> Action {
+        slot > 100 ? model.settings.penButtons[slot - 101] : model.settings.tabletButtons[slot]
+    }
+    private func own(_ slot: Int) -> Action? {
+        guard let g = groupIndex else { return shared(slot) }
+        let p = model.settings.profiles[g]
+        return slot > 100 ? p.penButtons[slot - 101] : p.tabletButtons[slot]
+    }
+    private func set(_ slot: Int, _ a: Action?) {
+        if let g = groupIndex {
+            if slot > 100 { model.settings.profiles[g].penButtons[slot - 101] = a } else { model.settings.profiles[g].tabletButtons[slot] = a }
+        } else if let a {
+            if slot > 100 { model.settings.penButtons[slot - 101] = a } else { model.settings.tabletButtons[slot] = a }
         }
     }
 
     private var buttons: some View {
         Form {
-            Section("Pen") {
-                ActionRow(name: "Lower button", action: $model.settings.penButtons[0])
-                ActionRow(name: "Upper button", action: $model.settings.penButtons[1])
+            Section {
+                HStack {
+                    Picker("Buttons for", selection: Binding(get: { groupIndex == nil ? nil : group }, set: { group = $0 })) {
+                        ForEach(model.settings.profiles) { Text($0.name).tag(String?.some($0.id)) }
+                        Divider()
+                        Text("All other apps").tag(String?.none)
+                    }.fixedSize()
+                    Spacer()
+                    Menu("Use Preset") { ForEach(Preset.allCases) { p in Button(p.rawValue) { use(p) } } }.fixedSize()
+                    Button("New Group") { group = model.newGroup() }.fixedSize()
+                }
+                if let g = groupIndex { groupRows(g) }
             }
-            Section("Tablet, top to bottom") {
-                ForEach(0..<12, id: \.self) { i in ActionRow(name: "Button \(i + 1)", action: $model.settings.tabletButtons[i]) }
+            Section {
+                TabletPicture(action: { own($0) ?? shared($0) }, pressed: model.pressed, selected: $slot).listRowInsets(EdgeInsets())
+            } footer: { Note("Press a button on the tablet or pen to select it here. Buttons do nothing else while this tab is open.") }
+            Section {
+                ActionRow(name: slotName, action: Binding(get: { own(slot) }, set: { set(slot, $0) }), shared: groupIndex == nil ? nil : shared(slot))
+                    .id("\(group ?? "")-\(slot)")
+                if case let .key(code, flags, label, name) = own(slot) {
+                    TextField("Name", text: Binding(get: { name ?? "" }, set: { set(slot, .key(code: code, flags: flags, label: label, name: $0)) }), prompt: Text(label))
+                }
+            }
+        }
+        .onChange(of: model.pressed) { old, now in if let s = now.subtracting(old).first { slot = s } }
+    }
+
+    private var slotName: String {
+        switch slot {
+        case 101: "Lower pen button"
+        case 102: "Upper pen button"
+        default: "Row \(slot / 2 + 1), \(slot % 2 == 0 ? "left" : "right")"
+        }
+    }
+
+    private func use(_ p: Preset) {
+        if let g = groupIndex { model.settings.profiles[g].apply(p) } else {
+            var s = model.settings
+            s.tabletButtons = p.tabletButtons
+            s.penButtons = zip(p.penButtons, s.penButtons).map { $0 ?? $1 }
+            model.settings = s
+        }
+    }
+
+    @ViewBuilder private func groupRows(_ g: Int) -> some View {
+        let p = model.settings.profiles[g]
+        HStack {
+            TextField("Group name", text: Binding(get: { p.name }, set: { model.settings.profiles[g].name = $0 }))
+            Button("Delete Group", role: .destructive) { group = nil; model.settings.profiles.removeAll { $0.id == p.id } }
+        }
+        LabeledContent("Apps") {
+            HStack {
+                let installed = p.apps.compactMap { id in Model.appName(id).map { (id: id, name: $0) } }
+                Text(installed.isEmpty ? "None yet" : installed.map(\.name).joined(separator: ", ")).lineLimit(2)
+                Menu("Change") {
+                    ForEach(installed, id: \.id) { a in Button("Remove \(a.name)") { model.settings.profiles[g].apps.removeAll { $0 == a.id } } }
+                    Divider()
+                    ForEach(Model.runningApps().filter { !p.apps.contains($0.id) }, id: \.id) { a in Button("Add \(a.name)") { model.add(app: a.id, to: p.id) } }
+                    Divider()
+                    Button("Choose App…") { model.chooseApp(for: p.id) }
+                }.fixedSize()
             }
         }
     }
@@ -83,46 +184,61 @@ struct SettingsView: View {
     private var pen: some View {
         Form {
             Section {
+                TestPad(page: page) { pressure = $0 }.frame(height: 150).clipShape(RoundedRectangle(cornerRadius: 6))
+                HStack {
+                    ProgressView(value: min(max(pressure, 0), 1)) { Text("Pressure \(Int(pressure * 100))%").monospacedDigit() }
+                    Button("Clear") { page += 1 }
+                }
+            } header: { Text("Write here to test") }
+            Section {
                 Slider(value: $model.settings.firmness, in: 200...750) { Text("Pressure") } minimumValueLabel: { Text("Soft") } maximumValueLabel: { Text("Firm") }
-            } footer: { Text("Firm: you must press harder for a thick line.") }
+            } footer: { Note("Firm: you must press harder for a thick line.") }
+            Section {
+                Slider(value: $model.settings.smoothing, in: 0...1) { Text("Line smoothing") } minimumValueLabel: { Text("Off") } maximumValueLabel: { Text("High") }
+            } footer: { Note("Removes shake from your handwriting. With a high value, the line follows the pen more slowly.") }
             Section {
                 Slider(value: $model.settings.tapSteadiness, in: 0...8) { Text("Tap steadiness") } minimumValueLabel: { Text("Off") } maximumValueLabel: { Text("High") }
-            } footer: { Text("Keeps the cursor still during a tap. Use a low value for small handwriting.") }
+            } footer: { Note("Keeps the cursor still during a tap. Use a low value for small handwriting.") }
         }
     }
 }
 
+/// Help text under a section.
+struct Note: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View { Text(text).foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading) }
+}
+
 struct ActionRow: View {
     let name: String
-    @Binding var action: Action
+    /// nil = same as all apps.
+    @Binding var action: Action?
+    /// The action for all apps, when this row belongs to one app.
+    let shared: Action?
     @State private var recording = false
     @State private var monitor: Any?
 
     var body: some View {
-        LabeledContent(name) {
-            Menu(recording ? "Press keys…" : title) {
+        LabeledContent {
+            Menu(recording ? "Press keys…" : action?.title ?? "Same (\((shared ?? .none).title))") {
+                if shared != nil { Button("Same as All Apps") { action = nil }; Divider() }
                 Button("Record Shortcut…") { start() }
                 Divider()
-                Button("Right Click") { action = .rightClick }
-                Button("Middle Click") { action = .middleClick }
-                Button("Scroll Up") { action = .scrollUp }
-                Button("Scroll Down") { action = .scrollDown }
+                ForEach(Preset.allCases) { p in
+                    Menu(p.rawValue) { ForEach(p.tabletButtons, id: \.self) { a in Button(a.shortcut.map { "\(a.title)  \($0)" } ?? a.title) { action = a } } }
+                }
                 Divider()
-                Button("Nothing") { action = .none }
-            }.frame(width: 170)
+                ForEach([Action.rightClick, .middleClick, .scrollUp, .scrollDown, .holdToScroll, .nextScreen], id: \.self) { a in
+                    Button(a.title) { action = a }
+                }
+                Divider()
+                Button(Action.none.title) { action = Action.none }
+            }.frame(width: 190)
+        } label: {
+            Text(name)
         }
         .onDisappear(perform: stop)
-    }
-
-    private var title: String {
-        switch action {
-        case .none: "Nothing"
-        case .rightClick: "Right Click"
-        case .middleClick: "Middle Click"
-        case .scrollUp: "Scroll Up"
-        case .scrollDown: "Scroll Down"
-        case let .key(_, _, label): label
-        }
     }
 
     private func start() {

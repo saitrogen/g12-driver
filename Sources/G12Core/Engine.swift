@@ -10,6 +10,9 @@ public protocol EventSink: AnyObject {
     func button(_ b: MouseButton, down: Bool, at: CGPoint, pressure: Double, clicks: Int)
     func key(code: UInt16, flags: UInt64, down: Bool)
     func scroll(lines: Int)
+    /// The page follows the pen: positive = right and down.
+    func pan(dx: Double, dy: Double)
+    func nextScreen()
 }
 
 /// Turns reports into events. Use from one thread only.
@@ -24,6 +27,10 @@ public final class Engine {
 
     public var settings: Settings
     public var mapping: Mapping
+    /// Buttons report through `onPressed` but do nothing, so the settings window can show which one is pressed.
+    public var identifying = false
+    /// Slots that are down: 0-11 = tablet buttons, 101 and 102 = pen buttons.
+    public var onPressed: ((Set<Int>) -> Void)?
     unowned let sink: EventSink
 
     var last: Report?, lastTime = -1.0, lastSeen = -1.0
@@ -32,7 +39,11 @@ public final class Engine {
     var penButton = 0, keys: UInt16 = 0
     var position = CGPoint.zero, downAt: CGPoint?
     var clicks = 0, lastDown = (time: -1.0, at: CGPoint.zero)
-    var pressed: [Int: Action] = [:]
+    var pressed: [Int: Action] = [:] { didSet { if pressed.count != oldValue.count { onPressed?(Set(pressed.keys)) } } }
+    var smoother = Smoother()
+    var panSlot: Int?, panFrom: CGPoint?
+    /// The tip must lift before it can click again (after a scroll or a screen change).
+    var tipBlocked = false
 
     public init(settings: Settings, mapping: Mapping, sink: EventSink) {
         self.settings = settings; self.mapping = mapping; self.sink = sink
@@ -51,17 +62,25 @@ public final class Engine {
         let pressure = min(max(Double(Self.touch - r.raw) / settings.firmness, 0), 1)
 
         if let start = downAt, hypot(target.x - start.x, target.y - start.y) > settings.tapSteadiness { downAt = nil }
-        if downAt == nil { position = target }
-
         let tipWasDown = held != nil && heldBy == 0
-        let tip = r.raw < (tipWasDown ? Self.lift : Self.touch)
+        let tip = r.raw < (tipWasDown || tipBlocked ? Self.lift : Self.touch)
+        // The first and last points of a line are exact. Only the points between them are smoothed.
+        if downAt == nil && panSlot == nil {
+            position = tipWasDown && tip ? smoother.next(target, at: t, amount: settings.smoothing) : target
+        }
         if tipWasDown && !tip { release() }
         if r.penButton != penButton {
             if penButton != 0 { end(slot: 100 + penButton) }
             penButton = r.penButton
             if penButton != 0 { begin(settings.penButtons[penButton - 1], slot: 100 + penButton, time: t) }
         }
-        if tip && held == nil { press(.left, by: 0, pressure: pressure, time: t) }
+        if panSlot != nil {
+            if let p = panFrom, p != target { sink.pan(dx: target.x - p.x, dy: target.y - p.y) }
+            panFrom = target; tipBlocked = tip
+            return
+        }
+        if !tip { tipBlocked = false }
+        if tip && held == nil && !tipBlocked { press(.left, by: 0, pressure: pressure, time: t) }
         else { sink.move(to: position, held: held, pressure: held == .left ? pressure : 0, clicks: clicks) }
     }
 
@@ -81,7 +100,7 @@ public final class Engine {
         guard inRange else { return }
         if penButton != 0 { end(slot: 100 + penButton); penButton = 0 }
         release()
-        inRange = false
+        inRange = false; panFrom = nil; tipBlocked = false
         sink.proximity(entering: false, at: position)
     }
 
@@ -91,6 +110,7 @@ public final class Engine {
         clicks = b == .left && near && t - lastDown.time < Self.doubleClickTime ? clicks + 1 : 1
         lastDown = b == .left ? (t, position) : (-1, .zero)
         held = b; heldBy = by; downAt = position
+        smoother.start(at: position, time: t)
         sink.button(b, down: true, at: position, pressure: pressure, clicks: clicks)
     }
 
@@ -111,7 +131,8 @@ public final class Engine {
     }
 
     /// Slots remember the action, so a settings change cannot leave a key stuck.
-    private func begin(_ a: Action, slot: Int, time: Double) {
+    private func begin(_ wanted: Action, slot: Int, time: Double) {
+        let a = identifying ? .none : wanted
         pressed[slot] = a
         switch a {
         case .none: break
@@ -119,13 +140,18 @@ public final class Engine {
         case .middleClick: press(.middle, by: slot + 1, pressure: 0, time: time)
         case .scrollUp: sink.scroll(lines: 3)
         case .scrollDown: sink.scroll(lines: -3)
-        case let .key(code, flags, _): sink.key(code: code, flags: flags, down: true)
+        case .holdToScroll:
+            guard panSlot == nil else { break }
+            release(); panSlot = slot; panFrom = nil
+        case .nextScreen: release(); tipBlocked = true; sink.nextScreen()
+        case let .key(code, flags, _, _): sink.key(code: code, flags: flags, down: true)
         }
     }
 
     private func end(slot: Int) {
         guard let a = pressed.removeValue(forKey: slot) else { return }
-        if case let .key(code, flags, _) = a { sink.key(code: code, flags: flags, down: false) }
+        if case let .key(code, flags, _, _) = a { sink.key(code: code, flags: flags, down: false) }
         if a == .rightClick || a == .middleClick, heldBy == slot + 1 { release() }
+        if panSlot == slot { panSlot = nil; panFrom = nil }
     }
 }

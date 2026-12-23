@@ -23,7 +23,7 @@ Source: static analysis of the old driver (`PenYee.TabletDriver` 1.0). Items mar
 
 - Pressure = `(threshold - raw) / 384`, or `/ 512` if version > `0x2200`; limited to 0..1.
 - Strip key = `x * 10 / 4096 + 1` (1-10), when Y > 4096 and `raw < threshold - 100`.
-- ✅ Tablet buttons, top to bottom, are bits 9, 10, 7, 8, 6, 11, 5, 0, 4, 1, 3, 2. Their reports repeat the last pen position, so they must not move the cursor.
+- Tablet buttons are a 2 x 6 block. Row by row (left, right) they are bits 9, 10, 7, 8, 6, 11, 5, 0, 4, 1, 3, 2. Their reports repeat the last pen position, so they must not move the cursor.
 - ✅ The pen sends a report every 6 ms in range, and nothing when it leaves. Use a timeout to detect that.
 - ✅ Hover raw is about 1480-1600. Light writing flickers around 1450, so the new driver lifts only above 1470.
 - ✅ This unit has no touch strip and no wheel, so the new driver does not support them.

@@ -1,6 +1,8 @@
 import AppKit
 import G12Core
+import IOKit.hid
 import ServiceManagement
+import UniformTypeIdentifiers
 
 @MainActor
 final class Model: ObservableObject {
@@ -10,12 +12,22 @@ final class Model: ObservableObject {
     @Published private(set) var connected = false
     @Published private(set) var openFailed = false
     @Published private(set) var trusted = AXIsProcessTrusted()
+    @Published private(set) var canRead = Model.inputAllowed()
+    /// Buttons that are down now. Same numbers as `Engine.onPressed`.
+    @Published private(set) var pressed: Set<Int> = []
+    @Published var tab = Tab.general { didSet { if tab != oldValue { apply() } } }
     @Published private(set) var oldDriverRunning = false
     @Published private(set) var startsAtLogin = SMAppService.mainApp.status == .enabled
     @Published var paused = false { didSet { apply() } }
     @Published private(set) var message: String?
 
+    enum Tab { case general, buttons, area, pen }
+    static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+
     private let tablet: Tablet
+    private let hint = Hint()
+    @Published private(set) var frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    private var lastStatus = ""
     private static let file = URL.applicationSupportDirectory.appending(path: "G12 Driver/settings.json")
 
     init() {
@@ -24,38 +36,81 @@ final class Model: ObservableObject {
         tablet = Tablet(settings: s, mapping: Mapping(settings: s, screen: Self.bounds(s)))
         tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c } }
         tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f } }
+        tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.buttonsChanged(p) } }
+        tablet.onNextScreen = { [weak self] in MainActor.assumeIsolated { self?.useNextScreen() } }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            let app = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            MainActor.assumeIsolated { self?.frontApp = app; self?.apply() }
+        }
+        workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [tablet] _ in tablet.willSleep() }
+        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [tablet] _ in tablet.didWake() }
+        NSEvent.isMouseCoalescingEnabled = false // the test page needs every pen point
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.apply() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [tablet] _ in tablet.stop() }
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+        Log.write("G12 Driver \(Self.version) started")
         refresh(); apply()
         if !trusted { askForPermission() }
+        if !canRead { IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) }
     }
 
     var status: String {
         if oldDriverRunning { return "Paused: the old driver is running" }
         if !trusted { return "Needs Accessibility permission" }
-        if openFailed { return "Cannot read the tablet (check Input Monitoring)" }
+        if !canRead { return "Needs Input Monitoring permission" }
+        if openFailed { return "Cannot read the tablet (see the log)" }
         if !connected { return "Tablet not connected" }
         return paused ? "Paused" : "Tablet ready"
     }
-    var working: Bool { connected && trusted && !oldDriverRunning && !paused && !openFailed }
+    var working: Bool { connected && canRead && trusted && !oldDriverRunning && !paused && !openFailed }
 
     private func refresh() {
         let t = AXIsProcessTrusted(), o = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.oldDriver).isEmpty
         if t != trusted || o != oldDriverRunning { trusted = t; oldDriverRunning = o; apply() }
+        let r = Self.inputAllowed()
+        if r != canRead { canRead = r }
+        if openFailed && canRead { openFailed = false; tablet.reopen() }
+        if status != lastStatus { lastStatus = status; Log.write("Status: \(status)") }
         let login = SMAppService.mainApp.status == .enabled
         if login != startsAtLogin { startsAtLogin = login }
     }
 
     private func apply() {
-        tablet.apply(settings: settings, mapping: Mapping(settings: settings, screen: Self.bounds(settings)),
-                     paused: paused || oldDriverRunning || !trusted)
+        tablet.apply(settings: settings.resolved(for: frontApp), mapping: Mapping(settings: settings, screen: Self.bounds(settings)),
+                     paused: paused || oldDriverRunning || !trusted, identifying: identifying)
     }
+
+    /// In the Buttons tab, a pressed button lights up in the picture and does nothing else.
+    private var identifying: Bool { tab == .buttons && frontApp == Bundle.main.bundleIdentifier }
+    var needsRestart: Bool { !trusted || !canRead || openFailed }
+    private var front: NSRunningApplication? { frontApp.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first } }
+    var frontName: String { front?.localizedName ?? "No app" }
+    var frontIcon: NSImage? { front?.icon }
+    /// The button group in use now.
+    var groupName: String { settings.profile(for: frontApp)?.name ?? "All other apps" }
+
+    private static func inputAllowed() -> Bool { IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted }
 
     func askForPermission() {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
+    func openInputMonitoring() {
+        IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
+    }
+
+    func showLog() { NSWorkspace.shared.open(Log.file) }
+
+    /// macOS applies some permission changes only to a new start of the app.
+    func restart() {
+        let c = NSWorkspace.OpenConfiguration(); c.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: c) { _, error in
+            DispatchQueue.main.async { if error == nil { NSApp.terminate(nil) } }
+        }
     }
 
     func quitOldDriver() {
@@ -68,7 +123,52 @@ final class Model: ObservableObject {
         startsAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    // MARK: Apps with their own buttons
+
+    static func runningApps() -> [(id: String, name: String)] {
+        NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            .compactMap { a in a.bundleIdentifier.map { ($0, a.localizedName ?? $0) } }
+            .sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
+    }
+    static func appName(_ id: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { $0.deletingPathExtension().lastPathComponent }
+    }
+    /// An app belongs to one group only, so this also takes it out of its old group.
+    func add(app: String, to group: String) {
+        var s = settings
+        for i in s.profiles.indices {
+            s.profiles[i].apps.removeAll { $0 == app }
+            if s.profiles[i].id == group { s.profiles[i].apps.append(app) }
+        }
+        settings = s
+    }
+    func chooseApp(for group: String) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.application]; p.directoryURL = URL(filePath: "/Applications")
+        if p.runModal() == .OK, let u = p.url, let id = Bundle(url: u)?.bundleIdentifier { add(app: id, to: group) }
+    }
+    func newGroup() -> String {
+        let id = UUID().uuidString
+        settings.profiles.append(Profile(id: id, name: "New Group", apps: []))
+        return id
+    }
+
+    private func buttonsChanged(_ now: Set<Int>) {
+        let new = now.subtracting(pressed).filter { $0 < 12 }.min()
+        pressed = now
+        guard let new, settings.showsNames, !identifying else { return }
+        hint.show(slot: new, action: settings.resolved(for: frontApp).tabletButtons[new], group: groupName)
+    }
+
     // MARK: Displays
+
+    private func useNextScreen() {
+        let ids = Self.displays().map(\.id)
+        guard ids.count > 1 else { return }
+        let main = NSScreen.screens.first { Self.number(of: $0) == CGMainDisplayID() }.flatMap(Self.uuid)
+        let now = ids.firstIndex(of: settings.display ?? main ?? "") ?? -1
+        settings.display = ids[(now + 1) % ids.count]
+    }
 
     static func displays() -> [(id: String, name: String)] {
         NSScreen.screens.compactMap { s in uuid(of: s).map { ($0, s.localizedName) } }
@@ -91,16 +191,32 @@ final class Model: ObservableObject {
 
     private static func load() -> Settings {
         guard let d = try? Data(contentsOf: file) else { return Settings() }
-        if let s = try? JSONDecoder().decode(Settings.self, from: d), s.penButtons.count == 2, s.tabletButtons.count == 12 { return s }
-        NSLog("G12 settings file is not readable. A copy is kept as settings.bad.json.")
+        if let s = try? JSONDecoder().decode(Settings.self, from: d) { return s }
+        Log.write("The settings file is not readable. A copy is kept as settings.bad.json.")
         try? d.write(to: file.deletingLastPathComponent().appending(path: "settings.bad.json"))
         return Settings()
+    }
+    func exportSettings() {
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.json]; p.nameFieldStringValue = "G12 settings.json"
+        guard p.runModal() == .OK, let u = p.url else { return }
+        do { try Self.encoded(settings).write(to: u, options: .atomic); message = nil }
+        catch { message = "Backup not saved: \(error.localizedDescription)" }
+    }
+    func importSettings() {
+        let p = NSOpenPanel(); p.allowedContentTypes = [.json]
+        guard p.runModal() == .OK, let u = p.url else { return }
+        do { settings = try JSONDecoder().decode(Settings.self, from: Data(contentsOf: u)); message = nil }
+        catch { message = "This file is not a G12 settings backup. Nothing changed." }
+    }
+    private static func encoded(_ s: Settings) throws -> Data {
+        let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try e.encode(s)
     }
     private func save() {
         do {
             try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try e.encode(settings).write(to: Self.file, options: .atomic)
+            try Self.encoded(settings).write(to: Self.file, options: .atomic)
             message = nil
         } catch { message = "Settings not saved: \(error.localizedDescription)" }
     }

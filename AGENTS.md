@@ -7,4 +7,6 @@ Goal: a native arm64 macOS menu bar app that replaces `/Applications/TabletDrive
 - Run one driver at a time: quit the old app before a test. Keep it installed until the new one passes every feature test on the real tablet.
 - `Sources/G12Core` is pure logic, tested with recordings from the real tablet. `Sources/G12Driver` is the menu bar app. Put new pen behavior in the core with a test.
 - `swift test` runs the tests. `./build.sh` builds the app. `tools/record.sh` makes new recordings (the user must do the pen steps); `tools/analyze.py` reads them.
-- The installed app is `/Applications/G12 Driver.app`. After `./build.sh`, quit it and move the new build there. The user must then allow Accessibility and Input Monitoring again.
+- The installed app is `/Applications/G12 Driver.app`. After `./build.sh`, quit it and move the new build there. `tools/make-certificate.sh` made the signing certificate in the login keychain; without it, each update loses the Accessibility and Input Monitoring permissions.
+- Button presets are in `Sources/G12Core/Presets.swift`. Check each shortcut against the app's own source or menu before you add it (OpenBoard redo is ⌘Y).
+- The app log is `~/Library/Logs/G12 Driver.log`.

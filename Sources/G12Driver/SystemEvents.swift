@@ -5,6 +5,8 @@ import G12Core
 final class SystemEvents: EventSink {
     private let source = CGEventSource(stateID: .hidSystemState)
     private let deviceID: Int64 = 0x81
+    var onNextScreen: (() -> Void)?
+    private var rest = CGPoint.zero // scroll events take whole points only
 
     func proximity(entering: Bool, at p: CGPoint) {
         guard let e = CGEvent(source: source) else { return }
@@ -65,4 +67,15 @@ final class SystemEvents: EventSink {
         CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: Int32(lines), wheel2: 0, wheel3: 0)?
             .post(tap: .cghidEventTap)
     }
+
+    func pan(dx: Double, dy: Double) {
+        rest.x += dx; rest.y += dy
+        let x = rest.x.rounded(.towardZero), y = rest.y.rounded(.towardZero)
+        guard x != 0 || y != 0 else { return }
+        rest.x -= x; rest.y -= y
+        CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?
+            .post(tap: .cghidEventTap)
+    }
+
+    func nextScreen() { onNextScreen?() }
 }
