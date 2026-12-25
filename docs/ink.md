@@ -117,7 +117,7 @@ struct Wheel: Equatable {                    // made by the engine only
 **Wheel settings**
 30. `WheelSetup.standard` is the wheel of rules 22 to 29: five groups with all items, `size` 1, the times above, `button` 102. New settings have it.
 31. The engine uses `settings.wheel` for each wheel that it opens. A wheel that is open keeps the setup that it was opened with. The rules above then hold with these values: groups and items from `setup.groups`; `deadZone`, `inner`, `outer` and all other distances of rules 23 to 25 (3, 12 and 2 points, radius 50) are multiplied by `size`; the times are the ones of the setup.
-32. Groups share the circle: with n groups, group i is at i x 360/n degrees. Items stay 30 degrees apart, and the one at index (count - 1) / 2 is straight outward. So for each permitted setup, a straight move from a group to each of its items keeps the group.
+32. Groups share the circle: with n groups, group i is at i x 360/n degrees. Items stay 30 degrees apart, in their order clockwise, and the one at index (count - 1) / 2 is straight outward. So for each permitted setup, a straight move from a group to each of its items keeps the group.
 33. Valid: 1 to 5 groups, each kind at most once; in each group at least one item, only items that the standard group of this kind has, none twice; in any order. `size` and the times are inside their ranges, `button` is in `buttons`. A settings file with another wheel does not load. A file without a wheel, or a wheel with missing values, gets the standard ones.
 34. `buttons` are both pen buttons and the tablet buttons without a hold action in `inkSet`. `inkButtons` is `inkSet` with one change:
     - 102: no change.

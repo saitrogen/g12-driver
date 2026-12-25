@@ -48,12 +48,12 @@ All points in events are screen points. All points in goals are page points: scr
 **Without drawing**
 4. `ready`: an event `.ready`. `hover`: any pen event.
 5. `tap`: the pen goes down at most 26 points from a dot that was not hit, and up again. This adds the dot to `hits`; all dots = ticked. Down farther from each such dot: `missed`, at the up.
-6. `pressure`: one stroke from down to up, at least 150 points long. The mean pressure of the first quarter of its points is at most 0.35, and the highest pressure is at least 0.6. Else at the up, the first of these that is true: `tooShort`, `startLighter`, `pressHarder`.
+6. `pressure`: one stroke from down to up, at least 150 points long along its path. The mean pressure of the first quarter of its points is at most 0.35, and the highest pressure is at least 0.6. Else at the up, the first of these that is true: `tooShort`, `startLighter`, `pressHarder`.
 7. `penButton`: slot 101 or 102 goes down. `press(slot)`: that slot goes down.
-8. `fine`: a guide with an area. `write(box)`: while the guide has an area, the pen writes at least 100 points inside the box, in one or more strokes. It is ticked at an up. At an up of a stroke without any part of this: `needsButton` if the guide had no area at the down, else `missed`.
+8. `fine`: a guide with an area. `write(box)`: while the guide has an area, the pen writes at least 100 points of path inside the box, in one or more strokes. It is ticked at an up. At an up of a stroke without any part of this: `needsButton` if the guide had no area at the down, else `missed`.
 
 **Buttons**
-9. For `press`, `fine`, `start`, `color`, `undo` and `end`: another tablet button (0 to 11) that goes down gives `wrongButton(slot)`. This is not so while a goal that needs drawing (rule 11) waits for drawing to start again. For `fine` and `start` with a button that `holds`: this button comes up less than 0.3 s after it went down, and the goal is not reached: `holdLonger`.
+9. For `press`, `fine`, `start`, `color`, `undo` and `end`: another tablet button (0 to 11) that goes down gives `wrongButton(slot)`. This is not so while a goal that needs drawing (rule 11) waits while drawing is off. For `fine` and `start` with a button that `holds`: this button comes up less than 0.3 s after it went down, and the goal is not reached: `holdLonger`.
 
 **Drawing on the screen**
 10. `start`: drawing goes on. `end`: drawing goes off.
@@ -62,9 +62,9 @@ All points in events are screen points. All points in goals are page points: scr
 13. `along(a, b)`: the stroke covers at least 70% of the way from a to b, and its points are on average at most 25 points from that line. Else `missed`.
 14. `color`: the sheet has this color. `undo`: the sheet has fewer strokes than before, not by the eraser. The undo button goes down while there is no stroke: `drawFirst`.
 15. `straight(a, b)`: a stroke made as a straight line (a guide with `from` came before it), with one end at most 26 points from a and the other at most 26 points from b, in either direction. A stroke that is not made in this way: `needsButton`. Else `missed`.
-16. `choose(action, button)`: the wheel closes by a release of the button while this action is marked. Release with another action: `otherItem`. Release with no action: `nothingChosen`. The wheel closes while the button is still down: `penLeft`, and nothing counts.
+16. `choose(action, button)`: the wheel closes by a release of the button while this action is marked. Release with another action: `otherItem` with that action. Release with no action: `nothingChosen`. The wheel closes while the button is still down: `penLeft`, and nothing counts.
 17. `cancel(button)`: in one opening of the wheel, the pen goes to a group, then back to the center, then the button is released. Release with an action: `otherItem`. With a group but no action: `goToCenter`. No group in this opening: `goOutFirst`. Closed while the button is down: `penLeft`.
-18. `shape(kind, target)`: a stroke that became clean by holding still. For `circle` and `box`: its outline is around at least 80% of the width and of the height of `target`, and its center is inside `target`. For `arrow`: its tip is at most 45 points from the center of `target`. For `line`: no rule about the place. Not clean: `holdStill`. Another shape: `otherShape`. In another place: `missed`.
+18. `shape(kind, target)`: a stroke that became clean by holding still. For `circle` and `box`: the rectangle around it covers at least 80% of the width and of the height of `target`, and its center is inside `target`. For `arrow`: its tip is at most 45 points from the center of `target`. For `line`: no rule about the place. Not clean by holding still, also when a chosen shape made it: `holdStill`. Another shape: `otherShape` with the shape that it became. In another place: `missed`.
 
 ## In the app
 19. The film is at the left with the steps below it, the page at the right. Both are always visible.
