@@ -31,7 +31,7 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     private var base = 0.0, began = Date()
     private var next: Task<Void, Never>?
     private var window: NSWindow?, keys: Any?
-    private var pausedByHiding = false
+    private var pausedByHiding = false, hidden = false
     private static let seen = "tutorialSeen", voiceOff = "tutorialVoiceOff"
 
     static var wasSeen: Bool { UserDefaults.standard.bool(forKey: seen) }
@@ -56,8 +56,8 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
         w.contentMinSize = NSSize(width: 1200, height: 640); w.appearance = NSAppearance(named: .darkAqua)
         w.contentView = NSHostingView(rootView: TutorialView(tutorial: self, model: model))
         w.setContentSize(NSSize(width: 1300, height: 700)); w.center()
-        window = w
-        keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e }
+        window = w; hidden = false
+        keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in MainActor.assumeIsolated { self.map { $0.window?.isKeyWindow == true && $0.takes(e) } ?? false } ? nil : e }
         if model != nil { UserDefaults.standard.set(true, forKey: Self.seen) }
         w.makeKeyAndOrderFront(nil)
         go(to: 0, play: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
@@ -67,7 +67,7 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
 
     /// Shortcuts from the tablet buttons stay here: "Close Tab" must not close the tutorial. True = no one else gets the key.
     func takes(_ e: NSEvent) -> Bool {
-        guard let window, window.isKeyWindow, e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SystemEvents.mark else { return false }
+        guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SystemEvents.mark else { return false }
         if e.type == .keyDown, !e.isARepeat, e.modifierFlags.contains(.command) {
             let shift = e.modifierFlags.contains(.shift)
             if e.keyCode == 6 { if shift { pad?.redo() } else { pad?.undo() } } else if e.keyCode == 16 { pad?.redo() } // Z, Y
@@ -83,7 +83,8 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     }
     func windowDidChangeOcclusionState(_ n: Notification) {
         guard let window else { return }
-        if !window.occlusionState.contains(.visible) { if playing { pause(); pausedByHiding = true } else { narrator.stop() } }
+        hidden = !window.occlusionState.contains(.visible)
+        if hidden { if playing { pause(); pausedByHiding = true } else { narrator.stop() } }
         else if pausedByHiding { pausedByHiding = false; play() }
     }
 
@@ -133,7 +134,7 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     }
     /// The voice reads the step to do now, but never over the film.
     private func speakStep() {
-        guard voiceOn, canTry, !playing, window?.occlusionState.contains(.visible) == true, let l = lesson, l.steps.indices.contains(practice.done),
+        guard voiceOn, canTry, !playing, !hidden, let l = lesson, l.steps.indices.contains(practice.done),
               let c = VoiceClip.all[l.steps[practice.done].voice] else { return }
         narrator.say(c)
     }
@@ -248,7 +249,7 @@ struct TutorialView: View {
                 else { Button("Finish") { tutorial.close() } }
             }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                 // Marked when the exercise is done, or when there is none.
-                .tint(tutorial.isDone || tutorial.lesson?.steps.isEmpty == true ? Color.accentColor : Color(white: 0.3))
+                .tint(tutorial.isDone || tutorial.lesson?.steps.isEmpty == true ? Color.accentColor : Color(white: 0.3)).environment(\.controlActiveState, .key)
         }.controlSize(.large)
     }
 

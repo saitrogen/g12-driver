@@ -63,7 +63,7 @@ struct SettingsView: View {
         TabView(selection: $model.tab) {
             general.tabItem { Label("General", systemImage: "gearshape") }.tag(Model.Tab.general)
             buttons.tabItem { Label("Buttons", systemImage: "button.programmable") }.tag(Model.Tab.buttons)
-            WheelSettingsView(model: model).tabItem { Label("Wheel", systemImage: "circle.hexagongrid") }.tag(Model.Tab.wheel)
+            WheelSettingsView(setup: $model.settings.wheel, trial: model.showTrial).tabItem { Label("Wheel", systemImage: "circle.hexagongrid") }.tag(Model.Tab.wheel)
             area.tabItem { Label("Area", systemImage: "rectangle.dashed") }.tag(Model.Tab.area)
             pen.tabItem { Label("Pen", systemImage: "pencil.tip") }.tag(Model.Tab.pen)
             HealthView(model: model).tabItem { Label("Health", systemImage: "waveform.path.ecg") }.tag(Model.Tab.health)

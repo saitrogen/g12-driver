@@ -53,7 +53,7 @@ All points in events are screen points. All points in goals are page points: scr
 8. `fine`: a guide with an area. `write(box)`: while the guide has an area, the pen writes at least 100 points inside the box, in one or more strokes. It is ticked at an up. At an up of a stroke without any part of this: `needsButton` if the guide had no area at the down, else `missed`.
 
 **Buttons**
-9. For `press`, `fine`, `start`, `color`, `undo` and `end`: another tablet button (0 to 11) that goes down gives `wrongButton(slot)`. For `fine` and `start` with a button that `holds`: this button comes up less than 0.3 s after it went down, and the goal is not reached: `holdLonger`.
+9. For `press`, `fine`, `start`, `color`, `undo` and `end`: another tablet button (0 to 11) that goes down gives `wrongButton(slot)`. This is not so while a goal that needs drawing (rule 11) waits for drawing to start again. For `fine` and `start` with a button that `holds`: this button comes up less than 0.3 s after it went down, and the goal is not reached: `holdLonger`.
 
 **Drawing on the screen**
 10. `start`: drawing goes on. `end`: drawing goes off.

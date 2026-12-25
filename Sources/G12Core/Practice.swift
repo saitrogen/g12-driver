@@ -111,7 +111,8 @@ public struct Practice {
         for s in down { since[s] = t }
         if case let .press(slot) = goal, down.contains(slot) { return tick() }
         if case .penButton = goal, down.contains(where: { $0 > 100 }) { return tick() }
-        guard let b = goal.button else { return }
+        // With drawing off, the person must first start it again, with another button.
+        guard let b = goal.button, drawing || !goal.needsDrawing else { return }
         if let other = down.filter({ $0 < 100 && $0 != b.slot }).min() { hint = .wrongButton(other) }
         switch goal {
         case .undo where down.contains(b.slot) && sheet.strokes.isEmpty: hint = .drawFirst
