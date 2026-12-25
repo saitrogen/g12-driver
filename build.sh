@@ -17,8 +17,8 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleName</key><string>G12 Driver</string>
 <key>CFBundleExecutable</key><string>G12Driver</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.7</string>
-<key>CFBundleVersion</key><string>13</string>
+<key>CFBundleShortVersionString</key><string>2.8</string>
+<key>CFBundleVersion</key><string>14</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
