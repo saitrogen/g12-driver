@@ -75,7 +75,8 @@ struct Film {
 
 /// Everything in the picture at one moment. The ink, the clean shapes and the wheel come from the driver's own code,
 /// so the tutorial always shows what the app really does.
-final class FilmPlayback {
+/// A value, not a class: SwiftUI does not draw a view again when it gets the same object with new contents.
+struct FilmPlayback {
     let film: Film
     private(set) var time = 0.0
     private(set) var sheet = InkSheet(), drawing = false
@@ -96,18 +97,18 @@ final class FilmPlayback {
 
     init(_ film: Film) { self.film = film; seek(to: 0) }
 
-    func seek(to t: Double) {
+    mutating func seek(to t: Double) {
         let want = Int(min(max(t, 0), film.length) * Self.rate)
         if want < frame { reset() }
         while frame < want { frame += 1; step(Double(frame) / Self.rate) }
     }
 
-    private func reset() {
+    private mutating func reset() {
         frame = -1; next = 0; straight = false; clicks = false; parked = nil; sheet = InkSheet(); drawing = false; wheel = nil; wheelSheet = InkSheet(); pressure = nil
         pressed = nil; note = nil; caption = ("", 0); hint = nil; fine = nil; line = nil; lastTap = nil
     }
 
-    private func step(_ t: Double) {
+    private mutating func step(_ t: Double) {
         time = t
         let now = film.pen(at: t)
         pen = now.at
@@ -125,7 +126,7 @@ final class FilmPlayback {
         sheet.tick(time: t)
     }
 
-    private func perform(_ e: Film.Event, _ t: Double) {
+    private mutating func perform(_ e: Film.Event, _ t: Double) {
         switch e {
         case let .say(text): caption = (text, t)
         case let .press(slot, text, holds): pressed = (slot, t, holds); note = (text, t, .infinity)

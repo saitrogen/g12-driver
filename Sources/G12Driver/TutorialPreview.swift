@@ -22,7 +22,8 @@ enum TutorialPreview {
     }
 
     private static func write(_ l: Lesson, number: Int, to folder: URL, rate: Double) {
-        let sub = folder.appending(path: String(format: "%02d-%@", number, l.id)), shot = FilmPlayback(l.film)
+        let sub = folder.appending(path: String(format: "%02d-%@", number, l.id))
+        var shot = FilmPlayback(l.film)
         try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
         for i in 0...Int(l.film.length * rate) {
             autoreleasepool {

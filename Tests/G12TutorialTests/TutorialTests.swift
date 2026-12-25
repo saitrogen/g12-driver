@@ -9,7 +9,7 @@ final class TutorialTests: XCTestCase {
     override class func setUp() { super.setUp(); MainActor.assumeIsolated { _ = NSApplication.shared.setActivationPolicy(.accessory) } }
     private func play(_ id: String, settings: G12Core.Settings = .init(), to mark: Double? = nil) throws -> FilmPlayback {
         let l = try XCTUnwrap(Lesson.all(for: settings).first { $0.id == id })
-        let p = FilmPlayback(l.film)
+        var p = FilmPlayback(l.film)
         p.seek(to: mark ?? l.film.length)
         return p
     }
@@ -19,13 +19,13 @@ final class TutorialTests: XCTestCase {
     func testEveryLessonHasTextFromStartToEnd() {
         for l in Lesson.all(for: .init()) {
             XCTAssert((8...30).contains(l.film.length), l.id)
-            let p = FilmPlayback(l.film)
+            var p = FilmPlayback(l.film)
             p.seek(to: 1); XCTAssertFalse(p.caption.text.isEmpty, l.id)
             p.seek(to: l.film.length); XCTAssertNil(p.pressure, l.id); XCTAssertNil(p.pressed?.slot, l.id); XCTAssertNil(p.wheel, l.id)
         }
     }
     func testGoingBackShowsTheSamePicture() throws {
-        let a = try play("wheel", to: 8), b = try play("wheel")
+        let a = try play("wheel", to: 8); var b = try play("wheel")
         b.seek(to: 8)
         XCTAssertEqual(a.sheet.strokes, b.sheet.strokes); XCTAssertEqual(a.pen, b.pen); XCTAssertEqual(a.wheel, b.wheel); XCTAssertEqual(a.caption.text, b.caption.text)
     }
@@ -40,8 +40,8 @@ final class TutorialTests: XCTestCase {
         let p = try play("draw"); XCTAssertFalse(p.drawing); XCTAssert(p.sheet.strokes.isEmpty)
     }
     func testFineWritingUsesTheDriversSize() throws {
-        let l = try XCTUnwrap(Lesson.all(for: .init()).first { $0.id == "fine" }), p = FilmPlayback(l.film)
-        var area: CGRect?
+        let l = try XCTUnwrap(Lesson.all(for: .init()).first { $0.id == "fine" })
+        var p = FilmPlayback(l.film), area: CGRect?
         for t in stride(from: 0, to: l.film.length, by: 0.1) { p.seek(to: t); area = p.fine ?? area }
         XCTAssertEqual(try XCTUnwrap(area).width, 800 * Engine.fineScale, accuracy: 0.01)
     }
@@ -141,6 +141,37 @@ final class TutorialTests: XCTestCase {
         if let f = ProcessInfo.processInfo.environment["G12_PICTURE"] { try r.representation(using: .png, properties: [:])?.write(to: URL(filePath: f)) }
         t.saw(.wheel(nil)); XCTAssert(t.done.isEmpty)
         t.go(to: 2, play: false); t.saw(.pressed([4])); XCTAssertEqual(t.done, ["buttons"])
+    }
+    /// The live window, not a picture made for one moment: SwiftUI must see each moment as new.
+    func testFilmsMoveInTheWindow1() async throws { try await films(0..<5) }
+    func testFilmsMoveInTheWindow2() async throws { try await films(5..<10) }
+    private func films(_ part: Range<Int>) async throws {
+        let t = Tutorial(); t.open(settings: .init(), model: nil); defer { t.close() }
+        XCTAssertEqual(t.lessons.count, 10)
+        let w = try XCTUnwrap(NSApp.windows.first { $0.title == "G12 Tutorial" && $0.contentView != nil }), v = try XCTUnwrap(w.contentView)
+        // Only the film: no list at the left, no slider below.
+        let film = CGRect(x: 230, y: v.isFlipped ? 20 : v.bounds.height - 480, width: v.bounds.width - 260, height: 460)
+        let folder = ProcessInfo.processInfo.environment["G12_PICTURES"]
+        func picture(_ name: String) throws -> Data {
+            let r = try XCTUnwrap(v.bitmapImageRepForCachingDisplay(in: film)); v.cacheDisplay(in: film, to: r)
+            if let folder { try r.representation(using: .png, properties: [:])?.write(to: URL(filePath: "\(folder)/\(name).png")) }
+            return Data(bytes: try XCTUnwrap(r.bitmapData), count: r.bytesPerRow * r.pixelsHigh)
+        }
+        for i in part {
+            let l = t.lessons[i]
+            t.go(to: i)
+            // Some films start with a still picture for up to 2.6 s.
+            var seen: [Data] = []; let start = Date()
+            while seen.count < 4, Date().timeIntervalSince(start) < 7 {
+                try await Task.sleep(for: .milliseconds(250))
+                let p = try picture("\(i)-play\(seen.count)"); if !seen.contains(p) { seen.append(p) }
+            }
+            XCTAssertGreaterThanOrEqual(seen.count, 3, "\(l.title) stands still")
+            // A move of the slider while the film is paused shows that place too.
+            t.seek(to: 3); try await Task.sleep(for: .milliseconds(150)); let a = try picture("\(i)-seek0")
+            t.seek(to: l.film.length * 0.6); try await Task.sleep(for: .milliseconds(150))
+            XCTAssertNotEqual(a, try picture("\(i)-seek1"), "\(l.title) does not follow the slider")
+        }
     }
     func testNothingRunsAfterClose() {
         let t = Tutorial()

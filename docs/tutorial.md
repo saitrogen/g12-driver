@@ -8,6 +8,7 @@
 6. "Done" comes only from real driver events: a short press is no hold, a wheel without a choice is no choice, a circle without a hold is no clean shape.
 7. The tutorial never changes what the pen does. The one exception: while it is open, the Buttons tab does not catch the tablet buttons.
 8. No CPU use at the end of a film, while the window is hidden, and after it is closed. With "Reduce motion" on, films do not start by themselves.
+9. In the open window, the picture and the text move with the film, and they follow the slider while the film is paused. Check this in the live window: `tools/films.sh` draws each picture new and cannot show this fault.
 
 Code: `Film.swift` (script and playback), `FilmStage.swift` (picture), `Lessons.swift` (the lessons), `Tutorial.swift` (window and player).
 Look at it without the tablet: `G12Driver --tutorial`, or `tools/films.sh` for videos.

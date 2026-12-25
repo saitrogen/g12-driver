@@ -13,7 +13,7 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var playing = false
     /// Lessons that the person did with the real pen.
     @Published private(set) var done: Set<String> = []
-    private(set) var playback = FilmPlayback(Film())
+    private var playback = FilmPlayback(Film())
     private var base = 0.0, began = Date()
     private var next: Task<Void, Never>?
     private var window: NSWindow?, clicks: Any?
@@ -65,6 +65,8 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
 
     // MARK: Player
 
+    /// The picture at this moment.
+    func shot(at now: Date) -> FilmPlayback { playback.seek(to: time(at: now)); return playback }
     func time(at now: Date) -> Double { playing ? min(base + max(now.timeIntervalSince(began), 0), length) : base }
     func play() {
         if base >= length { base = 0 }
@@ -175,7 +177,7 @@ struct TutorialView: View {
         GeometryReader { g in
             let k = min(g.size.width / FilmStage.size.width, g.size.height / FilmStage.size.height)
             TimelineView(.animation(minimumInterval: 1 / 60, paused: !tutorial.playing)) { now in
-                if let l = tutorial.lesson { FilmStage(shot: shot(now.date), lesson: l) }
+                if let l = tutorial.lesson { FilmStage(shot: tutorial.shot(at: now.date), lesson: l) }
             }
             .frame(width: FilmStage.size.width, height: FilmStage.size.height)
             .scaleEffect(k).frame(width: g.size.width, height: g.size.height)
@@ -184,7 +186,6 @@ struct TutorialView: View {
         .onTapGesture { tutorial.toggle() }
         .accessibilityElement().accessibilityLabel("Film: \(tutorial.lesson?.title ?? "")")
     }
-    private func shot(_ now: Date) -> FilmPlayback { tutorial.playback.seek(to: tutorial.time(at: now)); return tutorial.playback }
 
     private var controls: some View {
         HStack(spacing: 14) {
