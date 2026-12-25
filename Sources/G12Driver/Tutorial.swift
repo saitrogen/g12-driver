@@ -13,13 +13,18 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var playing = false
     /// Lessons that the person did with the real pen.
     @Published private(set) var done: Set<String> = []
+    /// The person can turn the voice off. The app remembers it.
+    @Published var voiceOn = !UserDefaults.standard.bool(forKey: voiceOff) {
+        didSet { UserDefaults.standard.set(!voiceOn, forKey: Self.voiceOff); if playing { speak() } }
+    }
+    let narrator = Narrator()
     private var playback = FilmPlayback(Film())
     private var base = 0.0, began = Date()
     private var next: Task<Void, Never>?
     private var window: NSWindow?, clicks: Any?
     private var pausedByHiding = false
     private var watcher = AttemptWatcher()
-    private static let seen = "tutorialSeen"
+    private static let seen = "tutorialSeen", voiceOff = "tutorialVoiceOff"
 
     static var wasSeen: Bool { UserDefaults.standard.bool(forKey: seen) }
     var isOpen: Bool { window != nil }
@@ -71,25 +76,26 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     func play() {
         if base >= length { base = 0 }
         pausedByHiding = false; began = Date(); playing = true
-        next?.cancel()
+        next?.cancel(); speak()
         next = Task { [weak self, wait = length - base] in
             try? await Task.sleep(for: .seconds(wait))
             if !Task.isCancelled { self?.finished() }
         }
     }
-    func pause() { guard playing else { return }; next?.cancel(); base = time(at: Date()); playing = false }
+    private func speak() { if voiceOn, let film = lesson?.film { narrator.play(film, from: time(at: Date())) } else { narrator.stop() } }
+    func pause() { guard playing else { return }; next?.cancel(); narrator.stop(); base = time(at: Date()); playing = false }
     func toggle() { pausedByHiding = false; if playing { pause() } else { play() } }
-    func seek(to t: Double) { next?.cancel(); playing = false; pausedByHiding = false; base = min(max(t, 0), length); objectWillChange.send() }
+    func seek(to t: Double) { next?.cancel(); narrator.stop(); playing = false; pausedByHiding = false; base = min(max(t, 0), length); objectWillChange.send() }
     func go(to i: Int, play start: Bool = true) {
         guard lessons.indices.contains(i) else { return }
-        next?.cancel(); playing = false; pausedByHiding = false; index = i; base = 0
+        next?.cancel(); narrator.stop(); playing = false; pausedByHiding = false; index = i; base = 0
         playback = FilmPlayback(lessons[i].film)
         if start { play() }
     }
     func close() { window?.close() }
 
     private func finished() {
-        playing = false; base = length
+        playing = false; base = length; narrator.stop()
         guard let l = lesson else { return }
         if l.attempt == nil || done.contains(l.id) || !canTry { goOn(after: 1) }
     }
@@ -194,6 +200,8 @@ struct TutorialView: View {
             TimelineView(.animation(minimumInterval: 1 / 30, paused: !tutorial.playing)) { now in
                 Slider(value: Binding(get: { tutorial.time(at: now.date) }, set: { tutorial.seek(to: $0) }), in: 0...max(tutorial.lesson?.film.length ?? 1, 0.1)).accessibilityLabel("Place in the film")
             }
+            Button { tutorial.voiceOn.toggle() } label: { Image(systemName: tutorial.voiceOn ? "speaker.wave.2.fill" : "speaker.slash.fill").frame(width: 22) }
+                .help(tutorial.voiceOn ? "Turn the voice off" : "Turn the voice on").accessibilityLabel(tutorial.voiceOn ? "Turn the voice off" : "Turn the voice on")
             Button("Back") { tutorial.go(to: tutorial.index - 1) }.disabled(tutorial.index == 0)
             if tutorial.index + 1 < tutorial.lessons.count { Button("Next") { tutorial.go(to: tutorial.index + 1) }.keyboardShortcut(.defaultAction) }
             else { Button("Finish") { tutorial.close() }.keyboardShortcut(.defaultAction) }

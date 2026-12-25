@@ -6,7 +6,7 @@ struct Lesson: Identifiable {
     /// What the person tries. The tutorial waits for the real event from the driver.
     enum Attempt { case ready, tap, button, fine, draw, straight, wheel, shape }
     let id: String, title: String, symbol: String
-    let film: Film
+    var film: Film
     /// What is on the pretend screen, below the ink.
     var content: (FilmPlayback) -> AnyView = { _ in AnyView(Desk()) }
     /// Above the ink.
@@ -27,6 +27,8 @@ struct ButtonFinder {
         var name: String { ButtonFinder.name(slot) }
         /// "Hold row 1, right"
         var order: String { "\(holds ? "Hold" : "Press") \(name)" }
+        /// The voice cannot know each button.
+        var spoken: String { "\(holds ? "Hold" : "Press") the button shown here" }
     }
     static func name(_ slot: Int) -> String {
         switch slot {
@@ -54,9 +56,10 @@ extension Lesson {
         let f = ButtonFinder(s)
         let start = f.find(.drawOnScreen)
         return [connect, pen(f), buttons(f), apps(s), fine(f), draw(f), straight(f), wheel, shapes, health].map { l in
+            var l = l
+            l.film.letVoiceEnd(pause: 0.5)
             guard [.straight, .wheel, .shape].contains(l.attempt) else { return l }
             // These work only while drawing, so the person must know how to start it.
-            var l = l
             if let start { l.attemptText = l.attemptText.replacingOccurrences(of: "Start drawing", with: "Start drawing (\(start.order.lowercased()))") } else { l.attempt = nil }
             return l
         }
@@ -136,7 +139,7 @@ extension Lesson {
         f.draw(2.4, pressure: { 0.05 + 0.95 * $0 }, shaky(CGPoint(x: 120, y: 300), CGPoint(x: 640, y: 250), by: 24)); f.wait(1)
         for (slot, which) in [(101, "Lower"), (102, "Upper")] {
             let a = b.here.penButtons[slot - 101]
-            f.say("\(which) pen button: \(a.title).")
+            f.say("\(which) pen button: \(a.title).", voice: slot == 101 ? "This is the lower pen button." : "And this is the upper pen button.")
             f.move(to: CGPoint(x: slot == 101 ? 420 : 330, y: 200), 0.7)
             f.add(.press(slot, note: "Press \(ButtonFinder.name(slot))", holds: false)); f.wait(0.25)
             if a.title == "Undo" { f.add(.ink(.undo)) }
@@ -214,12 +217,13 @@ extension Lesson {
         var f = Film()
         f.add(.ink(.black))
         if place.holds, own != nil {
-            f.say("Some buttons have two actions. A short press on \(place.name): \(tap.title).")
+            f.say("Some buttons have two actions. A short press on \(place.name): \(tap.title).", voice: "Some buttons have two actions. This is the short press.")
             f.wait(0.8); f.press(place.slot, "Press \(place.name)"); f.add(.hint(place.slot, tap, everywhere)); f.wait(2.2)
         }
         f.say("Now look at normal writing: a big hand movement makes big letters.")
         f.draw(2.4, big); f.wait(0.6); f.move(to: start, 0.6)
-        f.say(own == nil ? "Fine Writing: first give it to a button in Settings, Buttons." : "\(place.order): Fine Writing. The tablet now covers only the blue box.")
+        if own == nil { f.say("Fine Writing: first give it to a button in Settings, Buttons.") }
+        else { f.say("\(place.order): Fine Writing. The tablet now covers only the blue box.", voice: "\(place.spoken) for Fine Writing. The tablet now covers only the blue box.") }
         f.hold(place.slot, place.order) { f in
             f.wait(0.3); if place.slot < 100 { f.add(.hint(place.slot, .fineArea, everywhere)) }
             f.add(.fine(true)); f.wait(2)
@@ -236,7 +240,8 @@ extension Lesson {
         let own = b.find(.drawOnScreen), place = own ?? .init(slot: 1, holds: true)
         let blue = ButtonFinder.whileDrawing(.ink(.blue)), undo = ButtonFinder.whileDrawing(.ink(.undo)), done = ButtonFinder.whileDrawing(.drawOnScreen)
         var f = Film()
-        f.say(own == nil ? "Draw on top of any app. First give “Draw on Screen” to a button in Settings, Buttons." : "Draw on top of any app. \(place.order).")
+        if own == nil { f.say("Draw on top of any app. First give “Draw on Screen” to a button in Settings, Buttons.") }
+        else { f.say("Draw on top of any app. \(place.order).", voice: "Draw on top of any app. \(place.spoken).") }
         f.wait(1); f.hold(place.slot, place.order) { f in f.wait(0.3); f.add(.drawing(true)); if place.slot < 100 { f.add(.hint(place.slot, .drawOnScreen, everywhere)) }; f.wait(0.7) }
         f.wait(0.5); f.say("The colored frame shows that drawing is on. The app below does not feel the pen.")
         f.draw(1.6, roughCircle(CGPoint(x: 612, y: 250), 62, 125)); f.wait(1.2)
@@ -264,7 +269,7 @@ extension Lesson {
             f.draw(1.3, shaky(CGPoint(x: 120, y: 420), CGPoint(x: 520, y: 330), by: 9)); f.wait(0.4)
             f.add(.straight(false))
         }
-        if !groups.isEmpty { f.say("It also works in these app groups: \(groups.joined(separator: ", ")).") }
+        if !groups.isEmpty { f.say("It also works in these app groups: \(groups.joined(separator: ", ")).", voice: "It also works in the app groups shown here.") }
         f.wait(2.4)
         return Lesson(id: "straight", title: "Straight Lines", symbol: "line.diagonal", film: f, content: { _ in AnyView(Desk(lines: false)) }, attempt: .straight,
                       attemptText: "Start drawing, hold \(place.name), and write a line.")
@@ -308,10 +313,10 @@ extension Lesson {
         var f = Film()
         f.add(.drawing(true)); f.say("Draw a rough circle. At the end, hold the pen still for a moment.")
         f.wait(0.6); f.draw(1.7, rest: 1.5, snaps: true, roughCircle(CGPoint(x: 220, y: 200), 105, 100)); f.wait(0.8)
-        f.say("It becomes clean. This also works for a box…")
+        f.say("It becomes clean. This also works for a box…", voice: "It becomes clean. This also works for a box.")
         let a = CGPoint(x: 440, y: 105), b = CGPoint(x: 690, y: 290)
         f.draw(1.9, rest: 1.3, snaps: true, corners([a, CGPoint(x: b.x, y: a.y), b, CGPoint(x: a.x, y: b.y), CGPoint(x: a.x + 6, y: a.y + 8)])); f.wait(0.5)
-        f.say("…a line, and an arrow. Draw the arrow in one stroke, with its head last.")
+        f.say("…a line, and an arrow. Draw the arrow in one stroke, with its head last.", voice: "A line, and an arrow. Draw the arrow in one stroke, with its head last.")
         let tip = CGPoint(x: 640, y: 400)
         f.draw(1.8, rest: 1.3, snaps: true) { u in
             let start = CGPoint(x: 140, y: 390)

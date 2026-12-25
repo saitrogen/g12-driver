@@ -13,7 +13,7 @@ You need macOS 14 or later and a Mac with Apple Silicon.
 3. Allow **Accessibility** (moves the cursor) and **Input Monitoring** (reads the tablet).
 4. Quit the maker's driver, if you have it. The new one pauses while it runs.
 
-A short tutorial opens at the first start.
+A short tutorial with a voice opens at the first start. The speaker button turns the voice off. The voice is synthetic: Easton, made with [Phonon 31M](https://huggingface.co/gradium/phonon-31m-en) (Apache 2.0).
 
 **Updates:** click the pen icon in the menu bar, then **Check for Updates…**. The app downloads the new version, replaces itself and starts again. It connects to the internet only when you click this.
 

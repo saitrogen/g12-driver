@@ -8,6 +8,7 @@ bin=$(swift build -c release --show-bin-path)/G12Driver
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/G12Driver"
 cp Resources/AppIcon.icns "$app/Contents/Resources/"
+rm -rf "$app/Contents/Resources/Voice"; cp -R Resources/Voice "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

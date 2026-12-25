@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import XCTest
 @testable import G12Core
@@ -6,7 +7,7 @@ import XCTest
 /// The lessons tell the truth, and the tutorial sees the real actions. The pen here is the real engine with made-up reports.
 @MainActor
 final class TutorialTests: XCTestCase {
-    override class func setUp() { super.setUp(); MainActor.assumeIsolated { _ = NSApplication.shared.setActivationPolicy(.accessory) } }
+    override class func setUp() { super.setUp(); MainActor.assumeIsolated { _ = NSApplication.shared.setActivationPolicy(.accessory); Narrator.volume = 0 } }
     private func play(_ id: String, settings: G12Core.Settings = .init(), to mark: Double? = nil) throws -> FilmPlayback {
         let l = try XCTUnwrap(Lesson.all(for: settings).first { $0.id == id })
         var p = FilmPlayback(l.film)
@@ -172,6 +173,44 @@ final class TutorialTests: XCTestCase {
             t.seek(to: l.film.length * 0.6); try await Task.sleep(for: .milliseconds(150))
             XCTAssertNotEqual(a, try picture("\(i)-seek1"), "\(l.title) does not follow the slider")
         }
+    }
+
+    // MARK: The voice
+
+    func testEachSentenceHasAClipAndNoneIsCutOff() throws {
+        for l in TutorialPreview.voiceSettings.flatMap({ Lesson.all(for: $0) }) {
+            XCTAssertEqual(l.film.unspoken, [], l.id)
+            XCTAssertEqual(l.film.speech.count, l.film.events.filter { if case .say = $0.event { true } else { false } }.count, l.id)
+            for (a, b) in zip(l.film.speech, l.film.speech.dropFirst()) { XCTAssertGreaterThanOrEqual(b.at, a.at + a.clip.seconds + 0.29, "\(l.id): \(b.text)") }
+            for s in l.film.speech {
+                let p = try AVAudioPlayer(contentsOf: XCTUnwrap(s.clip.url, s.clip.file))
+                XCTAssertEqual(p.duration, s.clip.seconds, accuracy: 0.1, s.text); XCTAssertLessThan(s.at + p.duration, l.film.length, s.text)
+            }
+        }
+        let used = Set(TutorialPreview.voiceLines.compactMap { VoiceClip.all[$0]?.file }).sorted()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: "Resources/Voice").filter { $0.hasSuffix(".m4a") }.sorted(), used)
+    }
+    func testTheVoiceFollowsThePlayer() async throws {
+        let key = "tutorialVoiceOff", before = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+        let t = Tutorial(); t.open(settings: .init(), model: nil); defer { t.close() }
+        func now() throws -> AVAudioPlayer { let p = try XCTUnwrap(t.narrator.player); XCTAssert(p.isPlaying); return p }
+        func rest(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+        t.go(to: 8); let speech = t.lessons[8].film.speech
+        try await rest(600); XCTAssertEqual(try now().url?.lastPathComponent, speech[0].clip.file)
+        t.pause(); XCTAssertNil(t.narrator.player)
+        // In the middle of the second sentence.
+        t.seek(to: speech[1].at + 1); try await rest(300); XCTAssertNil(t.narrator.player, "silent while paused")
+        t.play(); try await rest(400)
+        XCTAssertEqual(try now().url?.lastPathComponent, speech[1].clip.file)
+        XCTAssertEqual(try now().currentTime, t.time(at: Date()) - speech[1].at, accuracy: 0.25)
+        t.voiceOn = false; XCTAssertNil(t.narrator.player); XCTAssert(t.playing); XCTAssertFalse(Tutorial().voiceOn, "remembered")
+        t.voiceOn = true; try await rest(200); _ = try now()
+        // The next sentence comes by itself.
+        t.seek(to: speech[2].at - 0.3); t.play(); try await rest(800); XCTAssertEqual(try now().url?.lastPathComponent, speech[2].clip.file)
+        t.go(to: 0, play: false); XCTAssertNil(t.narrator.player)
+        t.play(); try await rest(700); let p = try now(); t.close(); XCTAssertFalse(p.isPlaying); XCTAssertNil(t.narrator.player)
     }
     func testNothingRunsAfterClose() {
         let t = Tutorial()

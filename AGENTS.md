@@ -15,5 +15,5 @@ Goal: a native arm64 macOS menu bar app that replaces `/Applications/TabletDrive
 - The CPU must stay at zero while the pen is away: use notifications and `Engine.needsTick`, not a timer that always runs. `SMAppService.status` takes 15 ms.
 - To release: `tools/release.sh <version> <notes file>` on a committed `main`. It tests, builds, pushes and publishes. The app updates itself from there (`docs/updates.md`). Everything in this repo is public: no private data in commits, recordings or notes.
 - The signing certificate is the only key to updates: an app signed with another one is refused by every installed copy.
-- The tutorial shows the real behavior (`docs/tutorial.md`). When a feature changes, change its lesson in `Lessons.swift` and look at it with `tools/films.sh 10 <lesson number>`.
+- The tutorial shows the real behavior (`docs/tutorial.md`). When a feature changes, change its lesson in `Lessons.swift` and look at it with `tools/films.sh 10 <lesson number>`. After a change of a caption, run `tools/voice.sh` first. Voice models must allow commercial use, because the app is MIT.
 - Overlays use `ScreenPanels`, one panel on each screen.

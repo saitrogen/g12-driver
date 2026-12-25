@@ -21,12 +21,22 @@ struct Film {
     private(set) var length = 0.0
     private(set) var events: [(at: Double, event: Event)] = []
     private var moves: [Move] = []
+    /// What the voice says, and when.
+    private(set) var speech: [(at: Double, text: String, clip: VoiceClip)] = []
+    /// Sentences without a clip. Must be empty in a release.
+    private(set) var unspoken: [String] = []
     private var place = CGPoint(x: 560, y: 380)
 
     // MARK: Writing a script
 
     mutating func add(_ e: Event) { events.append((length, e)) }
-    mutating func say(_ text: String) { add(.say(text)) }
+    /// `voice` = the spoken words, when they are not the same as the text. The next sentence waits for this one.
+    mutating func say(_ text: String, voice: String? = nil) {
+        letVoiceEnd(pause: 0.3); add(.say(text))
+        let words = voice ?? text
+        if let c = VoiceClip.all[words] { speech.append((length, words, c)) } else { unspoken.append(words) }
+    }
+    mutating func letVoiceEnd(pause: Double) { if let s = speech.last { length = max(length, s.at + s.clip.seconds + pause) } }
     mutating func wait(_ seconds: Double) { length += seconds }
 
     mutating func move(to p: CGPoint, _ seconds: Double = 0.7) {
