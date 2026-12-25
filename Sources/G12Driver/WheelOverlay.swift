@@ -6,7 +6,7 @@ import G12Core
 final class WheelOverlay {
     private var panel: NSPanel?
     private let state = WheelState()
-    private static let size = 440.0
+    private var size = 0.0
 
     /// `sheet` gives the tool, color and width in use now.
     func show(_ wheel: Wheel?, sheet: InkSheet) {
@@ -14,23 +14,23 @@ final class WheelOverlay {
         if state.wheel == nil { state.sheet = sheet }
         state.wheel = wheel
         let p = panel ?? makePanel()
-        panel = p
+        panel = p; size = WheelView.size * wheel.setup.size
         let top = CGDisplayBounds(CGMainDisplayID()).height
-        let frame = NSRect(x: wheel.center.x - Self.size / 2, y: top - wheel.center.y - Self.size / 2, width: Self.size, height: Self.size)
+        let frame = NSRect(x: wheel.center.x - size / 2, y: top - wheel.center.y - size / 2, width: size, height: size)
         if p.frame != frame { p.setFrame(frame, display: true) }
         if !p.isVisible { p.orderFrontRegardless() }
     }
     private func makePanel() -> NSPanel {
         let p = NSPanel.overlay(level: .statusBar)
-        p.contentView = NSHostingView(rootView: WheelView(state: state).frame(width: Self.size, height: Self.size))
+        p.contentView = NSHostingView(rootView: WheelView(state: state).frame(maxWidth: .infinity, maxHeight: .infinity))
         return p
     }
     /// Draws an invisible wheel once when drawing starts. The first picture is slow (33 ms), and it must not come while the pen writes.
-    func prepare() {
+    func prepare(_ setup: WheelSetup) {
         guard panel == nil else { return }
         let area = CGDisplayBounds(CGMainDisplayID()), p = CGPoint(x: area.midX, y: area.midY)
-        var w = Wheel(at: p, in: area, time: 0)
-        w.update(CGPoint(x: p.x, y: p.y - Wheel.outer), at: 1)
+        var w = Wheel(at: p, in: area, time: 0, setup: setup)
+        w.update(CGPoint(x: p.x, y: p.y - setup.outer), at: 1)
         panel = makePanel(); panel?.alphaValue = 0
         show(w, sheet: InkSheet())
         panel?.displayIfNeeded(); CATransaction.flush()
@@ -49,28 +49,30 @@ final class WheelState: ObservableObject {
 
 struct WheelView: View {
     @ObservedObject var state: WheelState
-    private static let symbols = ["paintpalette.fill", "pencil.tip", "square.on.circle", "lineweight", "arrow.uturn.backward"]
+    /// The whole picture of a wheel with size 1.
+    static let size = 440.0
     private static let ring = 50.0, outer = 118.0
 
     var body: some View {
         if let w = state.wheel {
+            let s = w.setup
             ZStack {
                 Circle().fill(Color(white: 0.1).opacity(0.94)).frame(width: 2 * Wheel.inner, height: 2 * Wheel.inner)
                     .overlay(Circle().stroke(.white.opacity(0.18)))
                     .shadow(color: .black.opacity(0.35), radius: 10)
-                ForEach(Wheel.groups.indices, id: \.self) { g in group(g, on: w.group == g, dim: w.item != nil && w.group != g).offset(place(Self.ring, Wheel.angle(group: g))) }
+                ForEach(s.groups.indices, id: \.self) { g in group(s.groups[g].kind, on: w.group == g, dim: w.item != nil && w.group != g).offset(place(Self.ring, s.angle(group: g))) }
                 Circle().fill(Color(white: 0.2)).frame(width: 2 * Wheel.deadZone - 4, height: 2 * Wheel.deadZone - 4)
                     .overlay(Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.white.opacity(w.group == nil ? 0.9 : 0.4)))
                 if w.isOpen, let g = w.group {
-                    ForEach(Wheel.groups[g].items.indices, id: \.self) { i in
-                        item(Wheel.groups[g].items[i], on: w.item == i).offset(place(Self.outer, Wheel.angle(group: g, item: i)))
+                    ForEach(s.groups[g].items.indices, id: \.self) { i in
+                        item(s.groups[g].items[i], on: w.item == i).offset(place(Self.outer, s.angle(group: g, item: i)))
                     }
-                    if let a = w.action { name(a).offset(place(182, Wheel.angle(group: g, item: w.item))) }
+                    if let a = w.action { name(a).offset(place(182, s.angle(group: g, item: w.item))) }
                 } else if let g = w.group {
-                    label(Wheel.groups[g].title).offset(place(108, Wheel.angle(group: g)))
+                    label(s.groups[g].title).offset(place(108, s.angle(group: g)))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: Self.size, height: Self.size).scaleEffect(s.size).frame(width: Self.size * s.size, height: Self.size * s.size)
             .environment(\.colorScheme, .dark)
         }
     }
@@ -80,33 +82,23 @@ struct WheelView: View {
         return CGSize(width: r * sin(a), height: -r * cos(a))
     }
 
-    private func group(_ g: Int, on: Bool, dim: Bool) -> some View {
-        Image(systemName: Self.symbols[g]).font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(g == 0 ? Color(nsColor: InkView.color(state.sheet.color)) : .white).opacity(dim ? 0.35 : 1)
+    private func group(_ k: WheelSetup.Kind, on: Bool, dim: Bool) -> some View {
+        Image(systemName: k.symbol).font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(k == .color ? Color(nsColor: InkView.color(state.sheet.color)) : .white).opacity(dim ? 0.35 : 1)
             .frame(width: 38, height: 38)
-            .background(on ? Color.accentColor.opacity(g == 0 ? 0.45 : 1) : .clear, in: Circle())
+            .background(on ? Color.accentColor.opacity(k == .color ? 0.45 : 1) : .clear, in: Circle())
     }
 
     private func item(_ a: Action, on: Bool) -> some View {
         ZStack {
             Circle().fill(Color(white: 0.1).opacity(0.94)).shadow(color: .black.opacity(0.35), radius: 6)
             Circle().stroke(on ? .white : isInUse(a) ? Color.accentColor : .white.opacity(0.18), lineWidth: on || isInUse(a) ? 3 : 1)
-            face(a, on: on)
+            WheelFace(action: a)
         }
         .frame(width: 46, height: 46).scaleEffect(on ? 1.18 : 1)
     }
 
-    @ViewBuilder private func face(_ a: Action, on: Bool) -> some View {
-        if case let .ink(c) = a, let color = Self.colors[c] {
-            Circle().fill(Color(nsColor: InkView.color(color))).padding(8).overlay(Circle().stroke(.white.opacity(0.3)).padding(8))
-        } else if case let .ink(c) = a, let w = Self.widths[c] {
-            Capsule().fill(.white).frame(width: 26, height: w)
-        } else {
-            Image(systemName: Self.symbol(a)).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-        }
-    }
-
-    private func name(_ a: Action) -> some View { label(a == .drawOnScreen ? "Done" : a.title) }
+    private func name(_ a: Action) -> some View { label(WheelFace.name(a)) }
     private func label(_ text: String) -> some View {
         Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 5).background(Color(white: 0.1).opacity(0.94), in: Capsule())
@@ -115,7 +107,7 @@ struct WheelView: View {
     private func isInUse(_ a: Action) -> Bool {
         guard case let .ink(c) = a else { return false }
         let s = state.sheet
-        if let color = Self.colors[c] { return s.color == color }
+        if let color = WheelFace.colors[c] { return s.color == color }
         switch c {
         case .pen: return s.tool == .pen
         case .marker: return s.tool == .marker
@@ -129,8 +121,30 @@ struct WheelView: View {
         default: return false
         }
     }
+}
 
-    private static let colors: [InkCommand: InkColor] = [.red: .red, .blue: .blue, .green: .green, .yellow: .yellow, .black: .black, .white: .white]
+extension WheelSetup.Kind {
+    var symbol: String {
+        switch self { case .color: "paintpalette.fill"; case .tool: "pencil.tip"; case .shape: "square.on.circle"; case .width: "lineweight"; case .edit: "arrow.uturn.backward" }
+    }
+}
+
+/// The picture of one item.
+struct WheelFace: View {
+    let action: Action
+    static func name(_ a: Action) -> String { a == .drawOnScreen ? "Done" : a.title }
+
+    var body: some View {
+        if case let .ink(c) = action, let color = Self.colors[c] {
+            Circle().fill(Color(nsColor: InkView.color(color))).padding(8).overlay(Circle().stroke(.white.opacity(0.3)).padding(8))
+        } else if case let .ink(c) = action, let w = Self.widths[c] {
+            Capsule().fill(.white).frame(width: 26, height: w)
+        } else {
+            Image(systemName: Self.symbol(action)).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+        }
+    }
+
+    static let colors: [InkCommand: InkColor] = [.red: .red, .blue: .blue, .green: .green, .yellow: .yellow, .black: .black, .white: .white]
     private static let widths: [InkCommand: Double] = [.thin: 1.5, .medium: 3.5, .thick: 7, .extraThick: 12]
     private static func symbol(_ a: Action) -> String {
         guard case let .ink(c) = a else { return "checkmark" }

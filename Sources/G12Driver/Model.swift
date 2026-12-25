@@ -23,7 +23,7 @@ final class Model: ObservableObject {
     @Published var paused = false { didSet { apply(); tellTutorial() } }
     @Published private(set) var message: String?
 
-    enum Tab { case general, buttons, area, pen, health }
+    enum Tab { case general, buttons, wheel, area, pen, health }
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 
     private let tablet: Tablet
@@ -58,7 +58,7 @@ final class Model: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.drawing = on; self.tutorial.saw(.drawing(on))
-                if on { self.ink.start(on: Self.bounds(self.settings)); self.wheel.prepare() } else {
+                if on { self.ink.start(on: Self.bounds(self.settings)); self.wheel.prepare(self.settings.wheel) } else {
                     if self.ink.shown > 0 { Log.write(String(format: "Drawing on the screen: %d changes shown, %d late, longest wait %.0f ms", self.ink.shown, self.ink.late, self.ink.longest * 1000)) }
                     self.ink.stop(); self.wheel.close()
                 }
@@ -156,6 +156,10 @@ final class Model: ObservableObject {
 
     func stopDrawing() { tablet.stopDrawing() }
 
+    /// Settings: a wheel in its real size, without drawing. nil = close it.
+    func showTrial(_ w: Wheel?) { if !drawing { wheel.show(w, sheet: InkSheet()) } }
+    func openHealth() { tab = .health; StatusItem.openSettings() }
+
     private func apply() {
         if drawing { ink.place(on: Self.bounds(settings)) }
         tablet.apply(settings: settings.resolved(for: frontApp), mapping: Mapping(settings: settings, screen: Self.bounds(settings)),
@@ -173,7 +177,7 @@ final class Model: ObservableObject {
 
     /// The buttons that work now.
     var buttons: Settings.ButtonSet {
-        if drawing { return Settings.inkSet }
+        if drawing { return settings.inkButtons }
         let s = settings.resolved(for: frontApp)
         return .init(penButtons: s.penButtons, tabletButtons: s.tabletButtons, holdButtons: s.holdButtons)
     }

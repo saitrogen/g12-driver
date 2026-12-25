@@ -26,6 +26,8 @@ struct Film {
     /// Sentences without a clip. Must be empty in a release.
     private(set) var unspoken: [String] = []
     private var place = CGPoint(x: 560, y: 380)
+    /// The person's own wheel. Size and speed stay standard, so the script fits.
+    var wheel = WheelSetup.standard
 
     // MARK: Writing a script
 
@@ -145,7 +147,7 @@ struct FilmPlayback {
         case let .ink(c): sheet.perform(c, time: t)
         case let .drawing(on): drawing = on; sheet = InkSheet()
         case .snap: sheet.snap()
-        case .wheel(true): wheel = Wheel(at: pen, in: Film.screen, time: t); wheelSheet = sheet
+        case .wheel(true): wheel = Wheel(at: pen, in: Film.screen, time: t, setup: film.wheel); wheelSheet = sheet
         case .wheel(false):
             if case let .ink(c)? = wheel?.action { sheet.perform(c, time: t) }
             wheel = nil

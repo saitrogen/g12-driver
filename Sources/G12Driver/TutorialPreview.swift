@@ -24,14 +24,15 @@ enum TutorialPreview {
 
     /// Settings that together need every sentence: the standard ones, no buttons, and buttons with a short press.
     static var voiceSettings: [G12Core.Settings] {
-        var none = G12Core.Settings(), press = G12Core.Settings()
+        var none = G12Core.Settings(), press = G12Core.Settings(), other = G12Core.Settings()
         none.profiles = []; none.tabletButtons = Array(repeating: .none, count: 12); none.holdButtons = none.tabletButtons; none.penButtons = [.none, .none]
         press.tabletButtons[4] = .fineArea; press.tabletButtons[5] = .drawOnScreen
-        return [.init(), none, press]
+        other.wheel.button = 101
+        return [.init(), none, press, other]
     }
     static var voiceLines: [String] {
         var all: [String] = []
-        for f in voiceSettings.flatMap({ Lesson.all(for: $0).map(\.film) }) { for t in f.speech.map(\.text) + f.unspoken where !all.contains(t) { all.append(t) } }
+        for l in voiceSettings.flatMap({ Lesson.all(for: $0) }) { for t in l.film.speech.map(\.text) + l.film.unspoken + l.steps.map(\.voice) where !all.contains(t) { all.append(t) } }
         return all
     }
 

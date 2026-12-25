@@ -44,8 +44,22 @@ var onWheel: ((Wheel?) -> Void)?             // after each change. nil = closed
 static let inkSet: Settings.ButtonSet        // the buttons while drawing
 struct ButtonSet { var penButtons, tabletButtons, holdButtons: [Action] }
 
+struct WheelSetup: Codable, Equatable {      // Settings.wheel: the person's own wheel
+    enum Kind: String, CaseIterable { case color, tool, shape, width, edit }
+    struct Group { let kind: Kind; var items: [Action]; var title: String { get }; init(_ kind: Kind, _ items: [Action]) }
+    static let standard: WheelSetup
+    static let sizes, showTimes, dwellTimes, switchTimes: ClosedRange<Double>   // 0.7...1.5, 0...0.5, 0.1...1, 0.1...0.5
+    static let buttons: [Int]                       // slots that can open the wheel
+    var groups: [Group]; var size, showTime, dwellTime, switchTime: Double; var button: Int
+    var isValid: Bool { get }
+    var deadZone, inner, outer: Double { get }      // the standard distances x size
+    func angle(group: Int, item: Int? = nil) -> Double }
+// Settings: var wheel: WheelSetup; var inkButtons: ButtonSet { get }   // inkSet, with the wheel on its button
+
 struct Wheel: Equatable {                    // made by the engine only
-    struct Group { let title: String; let items: [Action] }
+    typealias Group = WheelSetup.Group
+    init(at: CGPoint, in: CGRect, time: Double, setup: WheelSetup = .standard)
+    let setup: WheelSetup                    // the static values below are the ones of `WheelSetup.standard`
     static let groups: [Group]
     static let deadZone, inner, outer: Double        // screen points from the center: 24, 76, 150
     static let showTime, dwellTime, switchTime: Double // seconds: 0.12, 0.25, 0.1
@@ -70,7 +84,7 @@ struct Wheel: Equatable {                    // made by the engine only
 **Engine**
 10. `.drawOnScreen` turns drawing on, and again off. `onDrawing` tells each change once. As a hold action it starts drawing at once when a new touch comes before 0.3 s, and that touch draws on the sheet. It never ends drawing early in this way.
 11. While drawing, the app below gets no mouse button, no drag, no key, no scroll and no pan from the pen or tablet, with one exception: `move` with `held` nil and pressure 0, so that the cursor follows the pen.
-12. While drawing, buttons act from `Settings.inkSet`, not from the app's group. When it ends, the app's buttons are back. Changing `settings` (another app comes to the front) does not end it.
+12. While drawing, buttons act from `settings.inkButtons` (rule 34), not from the app's group. When it ends, the app's buttons are back. Changing `settings` (another app comes to the front) does not end it.
 13. Turning drawing on or off with the tip down: the stroke in progress ends where it is (in the app, or on the sheet). Nothing is drawn or clicked until the tip lifts and touches again. Keys and mouse buttons that are down are released.
 14. Straight line, fine writing and smoothing work on the sheet as they do in apps.
 15. Each time drawing starts, the sheet is empty. `stopDrawing()` and `reset()` end drawing. `disconnect()` does all that `reset()` does, but drawing stays on: the open stroke ends, and the sheet, tool, color, width and shape stay. If the tip touches at that moment, nothing is clicked in the app until it lifts. A tap on the sheet and a tap in the app never make a double click together.
@@ -99,3 +113,14 @@ struct Wheel: Equatable {                    // made by the engine only
 27. `isVisible` becomes true `showTime` after the press, by a report or a tick.
 28. When the pen leaves, the screen changes, drawing ends, or at `reset()` or `disconnect()`, the wheel closes and chooses nothing. `onWheel` ends with nil each time.
 29. `groups` are Color, Tool, Shape, Width, Edit. Each item is there once. All six colors, the four tools, freehand and the four shapes, four widths, undo, redo, clear and the end of drawing are there.
+
+**Wheel settings**
+30. `WheelSetup.standard` is the wheel of rules 22 to 29: five groups with all items, `size` 1, the times above, `button` 102. New settings have it.
+31. The engine uses `settings.wheel` for each wheel that it opens. A wheel that is open keeps the setup that it was opened with. The rules above then hold with these values: groups and items from `setup.groups`; `deadZone`, `inner`, `outer` and all other distances of rules 23 to 25 (3, 12 and 2 points, radius 50) are multiplied by `size`; the times are the ones of the setup.
+32. Groups share the circle: with n groups, group i is at i x 360/n degrees. Items stay 30 degrees apart, and the one at index (count - 1) / 2 is straight outward. So for each permitted setup, a straight move from a group to each of its items keeps the group.
+33. Valid: 1 to 5 groups, each kind at most once; in each group at least one item, only items that the standard group of this kind has, none twice; in any order. `size` and the times are inside their ranges, `button` is in `buttons`. A settings file with another wheel does not load. A file without a wheel, or a wheel with missing values, gets the standard ones.
+34. `buttons` are both pen buttons and the tablet buttons without a hold action in `inkSet`. `inkButtons` is `inkSet` with one change:
+    - 102: no change.
+    - 101: the two pen buttons change places.
+    - A tablet button: its hold action is `.wheel`, its short press stays, and the upper pen button is `.ink(.redo)`.
+35. While drawing, the engine uses `settings.inkButtons`. There is always a tablet button that ends drawing, also when the wheel has no such item.

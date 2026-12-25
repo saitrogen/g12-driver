@@ -2,11 +2,12 @@ import Combine
 import SwiftUI
 import G12Core
 
-/// Plays the lessons one after the other, and sees when the person does the same with the real pen.
+/// Plays the lessons, and sees when the person does the same with the real pen on the page beside the film.
 /// Nothing runs while the window is closed, hidden, or at the end of a film.
 @MainActor
 final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
-    enum Event { case ready, tap, pressed(Set<Int>), guide(Guide), drawing(Bool), ink(InkSheet), wheel(Wheel?) }
+    /// What the window shows of the exercise. The pen sends 170 events a second, and most of them change nothing here.
+    struct Progress: Equatable { var done = 0, hits: Set<Int> = [], hint: Practice.Hint? }
 
     @Published private(set) var lessons: [Lesson] = []
     @Published private(set) var index = 0
@@ -15,21 +16,29 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var done: Set<String> = []
     /// The person can turn the voice off. The app remembers it.
     @Published var voiceOn = !UserDefaults.standard.bool(forKey: voiceOff) {
-        didSet { UserDefaults.standard.set(!voiceOn, forKey: Self.voiceOff); if playing { speak() } }
+        didSet { UserDefaults.standard.set(!voiceOn, forKey: Self.voiceOff); if playing { speak() } else { narrator.stop() } }
     }
     let narrator = Narrator()
+    @Published private(set) var practice = Progress()
+    private var exercise = Practice([])
+    /// The page in the window.
+    weak var pad: TestPad.Pad?
+    private(set) var settings = G12Core.Settings()
+    private(set) weak var model: Model?
+    /// What the driver does now, for the next lesson.
+    private var drawing = false, sheet = InkSheet(), pressed: Set<Int> = []
     private var playback = FilmPlayback(Film())
     private var base = 0.0, began = Date()
     private var next: Task<Void, Never>?
-    private var window: NSWindow?, clicks: Any?
+    private var window: NSWindow?, keys: Any?
     private var pausedByHiding = false
-    private var watcher = AttemptWatcher()
     private static let seen = "tutorialSeen", voiceOff = "tutorialVoiceOff"
 
     static var wasSeen: Bool { UserDefaults.standard.bool(forKey: seen) }
     var isOpen: Bool { window != nil }
     var lesson: Lesson? { lessons.indices.contains(index) ? lessons[index] : nil }
     var atEnd: Bool { !playing && base >= length }
+    var isDone: Bool { lesson.map { !$0.steps.isEmpty && practice.done == $0.steps.count } ?? false }
     private var length: Double { lesson?.film.length ?? 0 }
     /// The person can do the action now. Without a working tablet, the films go on by themselves.
     private var canTry = false
@@ -40,31 +49,41 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
     func open(settings: G12Core.Settings, model: Model?) {
         NSApp.activate(ignoringOtherApps: true)
         if let window { window.makeKeyAndOrderFront(nil); return }
-        lessons = Lesson.all(for: settings); done = []
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 690), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        self.settings = settings; self.model = model
+        lessons = Lesson.all(for: settings) + [.free]; done = []
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "G12 Tutorial"; w.isReleasedWhenClosed = false; w.delegate = self
-        w.contentMinSize = NSSize(width: 900, height: 570); w.appearance = NSAppearance(named: .darkAqua)
+        w.contentMinSize = NSSize(width: 1200, height: 640); w.appearance = NSAppearance(named: .darkAqua)
         w.contentView = NSHostingView(rootView: TutorialView(tutorial: self, model: model))
-        w.setContentSize(NSSize(width: 1120, height: 690)); w.center()
+        w.setContentSize(NSSize(width: 1300, height: 700)); w.center()
         window = w
-        clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] e in
-            if e.subtype == .tabletPoint { MainActor.assumeIsolated { self?.saw(.tap) } }
-            return e
-        }
+        keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e }
         if model != nil { UserDefaults.standard.set(true, forKey: Self.seen) }
         w.makeKeyAndOrderFront(nil)
         go(to: 0, play: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         if model?.working == true { saw(.ready) }
+        if model?.drawing == true { saw(.drawing(true)) }
+    }
+
+    /// Shortcuts from the tablet buttons stay here: "Close Tab" must not close the tutorial. True = no one else gets the key.
+    func takes(_ e: NSEvent) -> Bool {
+        guard let window, window.isKeyWindow, e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SystemEvents.mark else { return false }
+        if e.type == .keyDown, !e.isARepeat, e.modifierFlags.contains(.command) {
+            let shift = e.modifierFlags.contains(.shift)
+            if e.keyCode == 6 { if shift { pad?.redo() } else { pad?.undo() } } else if e.keyCode == 16 { pad?.redo() } // Z, Y
+        }
+        return true
     }
 
     func windowWillClose(_ n: Notification) {
         pause(); next?.cancel()
-        if let clicks { NSEvent.removeMonitor(clicks) }
-        clicks = nil; window?.contentView = nil; window = nil; lessons = []; playback = FilmPlayback(Film()); watcher = AttemptWatcher()
+        narrator.stop()
+        if let keys { NSEvent.removeMonitor(keys) }
+        keys = nil; window?.contentView = nil; window = nil; lessons = []; playback = FilmPlayback(Film()); exercise = Practice([]); practice = Progress()
     }
     func windowDidChangeOcclusionState(_ n: Notification) {
         guard let window else { return }
-        if !window.occlusionState.contains(.visible) { if playing { pause(); pausedByHiding = true } }
+        if !window.occlusionState.contains(.visible) { if playing { pause(); pausedByHiding = true } else { narrator.stop() } }
         else if pausedByHiding { pausedByHiding = false; play() }
     }
 
@@ -90,93 +109,147 @@ final class Tutorial: NSObject, ObservableObject, NSWindowDelegate {
         guard lessons.indices.contains(i) else { return }
         next?.cancel(); narrator.stop(); playing = false; pausedByHiding = false; index = i; base = 0
         playback = FilmPlayback(lessons[i].film)
-        if start { play() }
+        exercise = Practice(lessons[i].steps.map(\.goal)); practice = Progress()
+        // The new exercise must know what the driver does now.
+        if canTry { tell(.ready) }
+        if drawing { tell(.drawing(true)); tell(.ink(sheet)) }
+        if !pressed.isEmpty { tell(.pressed(pressed)) }
+        if start, length > 0 { play() }
     }
     func close() { window?.close() }
 
     private func finished() {
         playing = false; base = length; narrator.stop()
-        guard let l = lesson else { return }
-        if l.attempt == nil || done.contains(l.id) || !canTry { goOn(after: 1) }
+        if canTry { speakStep() } else { goOn(after: 1) }
     }
+    /// Only without a working tablet. With one, the person says when.
     private func goOn(after seconds: Double) {
-        guard index + 1 < lessons.count else { return }
+        guard index + 1 < lessons.count, lessons[index + 1].film.length > 0 else { return }
         next?.cancel()
         next = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled, let self { self.go(to: self.index + 1) }
         }
     }
+    /// The voice reads the step to do now, but never over the film.
+    private func speakStep() {
+        guard voiceOn, canTry, !playing, window?.occlusionState.contains(.visible) == true, let l = lesson, l.steps.indices.contains(practice.done),
+              let c = VoiceClip.all[l.steps[practice.done].voice] else { return }
+        narrator.say(c)
+    }
 
     // MARK: The real pen
 
     /// The driver tells everything that happens. This only looks; it changes nothing.
-    func saw(_ e: Event) {
-        guard isOpen, let l = lesson else { return }
-        if case .ready = e { canTry = true }
-        if watcher.saw(e, trying: l.attempt), done.insert(l.id).inserted, atEnd { goOn(after: 1.5) }
+    func saw(_ e: Practice.Event) {
+        switch e {
+        case .ready: canTry = true
+        case let .drawing(on): drawing = on; sheet = InkSheet()
+        case let .ink(s): sheet = s
+        case let .pressed(p): pressed = p
+        default: break
+        }
+        guard isOpen else { return }
+        switch e {
+        // The person begins, so the film waits.
+        case .drawing(true): pause()
+        case let .pressed(p) where p.contains(where: { $0 < 100 }): pause()
+        default: break
+        }
+        tell(e)
     }
     func tabletIsGone() { canTry = false }
-}
 
-/// Sees in the driver's events that the person did what the lesson asks.
-struct AttemptWatcher {
-    private var lastInk: InkSheet?, lastWheel: Wheel?, drew = false
+    /// A point on the page, from the pen or the mouse. The mouse only draws.
+    func touched(_ phase: Practice.Phase, _ p: CGPoint, pressure: Double, isPen: Bool) {
+        guard isOpen else { return }
+        if phase == .down { pause() }
+        if isPen { tell(.pen(phase, p, pressure: pressure)) }
+    }
 
-    /// True = this event completes the attempt.
-    mutating func saw(_ e: Tutorial.Event, trying a: Lesson.Attempt?) -> Bool {
-        defer {
-            if case let .ink(s) = e { lastInk = s }
-            if case let .wheel(w) = e { lastWheel = w }
-            if case .drawing(false) = e { lastInk = nil; drew = false }
-        }
-        switch (a, e) {
-        case (.ready, .ready), (.tap, .tap): return true
-        case let (.button, .pressed(s)): return s.contains { $0 < 100 }
-        case let (.fine, .guide(g)): return g.area != nil
-        case let (.straight, .guide(g)): return g.from != nil
-        case let (.draw, .ink(s)): if !s.strokes.isEmpty { drew = true }; return false
-        case (.draw, .drawing(false)): return drew
-        case (.wheel, .wheel(nil)): return lastWheel?.action != nil
-        case let (.shape, .ink(s)):
-            // Only a clean shape makes an open freehand stroke shorter.
-            guard let new = s.strokes.last, let old = lastInk?.strokes.last, s.shape == nil, new.endedAt == nil, old.endedAt == nil else { return false }
-            return s.strokes.count == lastInk?.strokes.count && new.points.count < old.points.count
-        default: return false
-        }
+    private func tell(_ e: Practice.Event) {
+        guard let l = lesson, exercise.goal != nil else { return }
+        exercise.origin = pad?.origin ?? exercise.origin
+        exercise.saw(e, at: ProcessInfo.processInfo.systemUptime)
+        let new = Progress(done: exercise.done, hits: exercise.hits, hint: exercise.hint)
+        guard new != practice else { return }
+        let ticked = new.done > practice.done
+        practice = new
+        guard ticked else { return }
+        if exercise.goal == nil { done.insert(l.id); narrator.stop() } else { speakStep() }
     }
 }
 
 struct TutorialView: View {
     @ObservedObject var tutorial: Tutorial
     let model: Model?
+    @StateObject private var look = PracticePage.Look()
 
     var body: some View {
         HStack(spacing: 0) {
-            list.frame(width: 206)
-            VStack(spacing: 14) { film; controls; attempt }.padding(18)
+            list.frame(width: 58)
+            HStack(spacing: 16) {
+                if let l = tutorial.lesson {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(l.title).font(.title2.weight(.semibold)).foregroundStyle(.white).accessibilityAddTraits(.isHeader)
+                        if l.film.length > 0 { film.aspectRatio(FilmStage.size.width / FilmStage.size.height, contentMode: .fit); controls }
+                        steps(l)
+                        Spacer(minLength: 0)
+                        bottom
+                    }.frame(minWidth: 500)
+                    PracticePage(tutorial: tutorial, lesson: l, set: ButtonFinder(tutorial.settings).here, look: look).frame(minWidth: PracticePlan.size.width, minHeight: PracticePlan.size.height)
+                        .layoutPriority(1).frame(maxWidth: l.film.length > 0 ? 760 : .infinity)
+                }
+            }.padding(16)
         }
         .background(Color(white: 0.11)).environment(\.colorScheme, .dark)
     }
 
     private var list: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(spacing: 4) {
             ForEach(Array(tutorial.lessons.enumerated()), id: \.element.id) { i, l in
+                let done = tutorial.done.contains(l.id)
                 Button { tutorial.go(to: i) } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: l.symbol).frame(width: 20)
-                        Text(l.title).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if tutorial.done.contains(l.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Done") }
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
-                    .background(i == tutorial.index ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                    Image(systemName: l.symbol).font(.system(size: 16)).frame(width: 42, height: 40)
+                        .overlay(alignment: .bottomTrailing) { if done { Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundStyle(.white, .green) } }
+                        .background(i == tutorial.index ? Color.accentColor.opacity(0.45) : .clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(l.title).accessibilityLabel(l.title + (done ? ", done" : ""))
             }
-            Spacer()
-            Button("Close Tutorial") { tutorial.close() }.buttonStyle(.plain).foregroundStyle(.secondary).padding(10)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 16).background(Color(white: 0.08))
+        .padding(.vertical, 14).frame(maxWidth: .infinity).background(Color(white: 0.08))
+    }
+
+    // MARK: Steps
+
+    private func steps(_ l: Lesson) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if l.steps.isEmpty { Text(l.id == "free" ? "An empty page, with nothing to check. Write, draw and try every tool." : l.missing ?? "Nothing is checked here. Look at the page at the right.").foregroundStyle(.secondary) }
+            ForEach(l.steps.indices, id: \.self) { i in
+                let now = i == tutorial.practice.done, done = i < tutorial.practice.done
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Image(systemName: done ? "checkmark.circle.fill" : now ? "circle.inset.filled" : "circle").foregroundStyle(done ? .green : now ? Color.accentColor : .secondary)
+                    Text(l.steps[i].text).fontWeight(now ? .semibold : .regular).foregroundStyle(now ? .white : .secondary).fixedSize(horizontal: false, vertical: true)
+                }.accessibilityElement(children: .combine).accessibilityValue(done ? "Done" : "")
+            }
+            if let h = tutorial.practice.hint {
+                Label(PracticePlan.text(h, start: ButtonFinder(tutorial.settings).find(.drawOnScreen)), systemImage: "lightbulb.fill").foregroundStyle(.yellow).fixedSize(horizontal: false, vertical: true)
+            } else if tutorial.isDone { Text("You did it.").fontWeight(.semibold).foregroundStyle(.green) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var bottom: some View {
+        HStack(spacing: 12) {
+            if let model { TabletState(model: model) }
+            Spacer(minLength: 0)
+            Button("Back") { tutorial.go(to: tutorial.index - 1) }.disabled(tutorial.index == 0)
+            Group {
+                if tutorial.index + 1 < tutorial.lessons.count { Button("Next") { tutorial.go(to: tutorial.index + 1) } }
+                else { Button("Finish") { tutorial.close() } }
+            }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                // Marked when the exercise is done, or when there is none.
+                .tint(tutorial.isDone || tutorial.lesson?.steps.isEmpty == true ? Color.accentColor : Color(white: 0.3))
+        }.controlSize(.large)
     }
 
     private var film: some View {
@@ -202,27 +275,7 @@ struct TutorialView: View {
             }
             Button { tutorial.voiceOn.toggle() } label: { Image(systemName: tutorial.voiceOn ? "speaker.wave.2.fill" : "speaker.slash.fill").frame(width: 22) }
                 .help(tutorial.voiceOn ? "Turn the voice off" : "Turn the voice on").accessibilityLabel(tutorial.voiceOn ? "Turn the voice off" : "Turn the voice on")
-            Button("Back") { tutorial.go(to: tutorial.index - 1) }.disabled(tutorial.index == 0)
-            if tutorial.index + 1 < tutorial.lessons.count { Button("Next") { tutorial.go(to: tutorial.index + 1) }.keyboardShortcut(.defaultAction) }
-            else { Button("Finish") { tutorial.close() }.keyboardShortcut(.defaultAction) }
         }.controlSize(.large)
-    }
-
-    @ViewBuilder private var attempt: some View {
-        HStack(spacing: 10) {
-            if let l = tutorial.lesson {
-                let done = tutorial.done.contains(l.id)
-                if l.attempt == nil { Text("Watch only. There is nothing to try here.").foregroundStyle(.secondary) } else {
-                    Image(systemName: done ? "checkmark.circle.fill" : "hand.draw.fill").foregroundStyle(done ? .green : Color.accentColor).font(.title2)
-                    Text(done ? (l.attempt == .ready ? "Your tablet is ready." : "You did it.") : "Your turn:").fontWeight(.semibold)
-                    if !done { Text(l.attemptText).lineLimit(1).minimumScaleFactor(0.8) }
-                }
-            }
-            Spacer()
-            if let model { TabletState(model: model) }
-        }
-        .padding(.horizontal, 14).frame(height: 46)
-        .background(tutorial.atEnd && tutorial.lesson?.attempt != nil ? Color.accentColor.opacity(0.22) : Color(white: 0.15), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

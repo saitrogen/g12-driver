@@ -66,7 +66,7 @@ public final class Engine {
     private let ink: InkRouter
     private var sink: EventSink { drawing ? ink : app }
     private var buttons: Settings.ButtonSet {
-        drawing ? Settings.inkSet : .init(penButtons: settings.penButtons, tabletButtons: settings.tabletButtons, holdButtons: settings.holdButtons)
+        drawing ? settings.inkButtons : .init(penButtons: settings.penButtons, tabletButtons: settings.tabletButtons, holdButtons: settings.holdButtons)
     }
 
     var last: Report?, lastTime = -1.0, lastSeen = -1.0
@@ -343,7 +343,7 @@ public final class Engine {
         case .wheel:
             guard drawing, inRange, wheel == nil else { break }
             release(); drawLine(at: time); blockTip()
-            wheelSlot = slot; wheel = Wheel(at: penPoint, in: mapping.screen, time: time)
+            wheelSlot = slot; wheel = Wheel(at: penPoint, in: mapping.screen, time: time, setup: settings.wheel)
         case .straightLine: if straightSlot == nil { straightSlot = slot }
         case .fineArea: if fineSlot == nil { fineSlot = slot; fineAnchor = nil }
         case .nextScreen: release(); drawLine(at: time); blockTip(); sink.nextScreen()

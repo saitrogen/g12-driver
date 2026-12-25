@@ -65,6 +65,8 @@ public struct Settings: Codable, Equatable {
     public var tapSteadiness = 2.0
     /// 0 = off, 1 = strongest.
     public var smoothing = 0.15
+    /// The wheel for drawing on the screen.
+    public var wheel = WheelSetup()
     /// 2 = drawing on the screen exists.
     var version = 2
     public init() {}
@@ -76,7 +78,7 @@ public struct Settings: Codable, Equatable {
             self.penButtons = penButtons; self.tabletButtons = tabletButtons; self.holdButtons = holdButtons
         }
     }
-    /// The buttons while drawing on the screen. They are the same above every app.
+    /// The standard buttons while drawing on the screen, the same above every app. `inkButtons` has the wheel on the person's own button.
     public static let inkSet = ButtonSet(
         penButtons: [.ink(.undo), .wheel],
         tabletButtons: [.ink(.undo), .ink(.redo), .ink(.pen), .ink(.eraser), .ink(.marker), .ink(.fading), .ink(.red), .ink(.blue),
@@ -116,7 +118,7 @@ public struct Settings: Codable, Equatable {
         }
         try read(.reach, &reach)
         display = try c.decodeIfPresent(String.self, forKey: .display)
-        try read(.firmness, &firmness); try read(.tapSteadiness, &tapSteadiness); try read(.smoothing, &smoothing)
+        try read(.firmness, &firmness); try read(.tapSteadiness, &tapSteadiness); try read(.smoothing, &smoothing); try read(.wheel, &wheel)
         let good = penButtons.count == 2 && tabletButtons.count == 12 && holdButtons.count == 12
             && profiles.allSatisfy { $0.penButtons.count == 2 && $0.tabletButtons.count == 12 && $0.holdButtons.count == 12 }
             && Set(profiles.map(\.id)).count == profiles.count

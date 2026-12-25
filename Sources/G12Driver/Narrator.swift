@@ -31,6 +31,7 @@ final class Narrator {
             }
         }
     }
+    func say(_ c: VoiceClip) { stop(); start(c, from: 0) }
     func stop() { work?.cancel(); work = nil; player?.stop(); player = nil }
 
     private func start(_ c: VoiceClip, from place: Double) {

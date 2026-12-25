@@ -3,8 +3,12 @@ import G12Core
 
 /// One short film, and the thing the person then does with the real pen.
 struct Lesson: Identifiable {
-    /// What the person tries. The tutorial waits for the real event from the driver.
-    enum Attempt { case ready, tap, button, fine, draw, straight, wheel, shape }
+    /// One thing to do on the practice page. The driver's real events tick it.
+    struct Step {
+        let goal: Practice.Goal, text: String, voice: String
+        /// `voice` = the spoken words, when they are not the same as the text.
+        init(_ goal: Practice.Goal, _ text: String, voice: String? = nil) { self.goal = goal; self.text = text; self.voice = voice ?? text }
+    }
     let id: String, title: String, symbol: String
     var film: Film
     /// What is on the pretend screen, below the ink.
@@ -13,7 +17,10 @@ struct Lesson: Identifiable {
     var above: ((FilmPlayback) -> AnyView)?
     /// Fills the whole picture, in place of the tablet and the screen.
     var wide: ((FilmPlayback) -> AnyView)?
-    var attempt: Attempt?, attemptText = ""
+    /// Empty = nothing is checked.
+    var steps: [Step] = []
+    /// Why there are no steps, if the person can change that.
+    var missing: String?
 }
 
 /// Finds buttons in the person's own settings, so each lesson shows the button that really works on this Mac.
@@ -43,10 +50,10 @@ struct ButtonFinder {
         return pen.firstIndex(of: a).map { Place(slot: 101 + $0, holds: false) }
     }
     func find(_ a: Action) -> Place? { Self.find(a, tablet: here.tabletButtons, hold: here.holdButtons, pen: here.penButtons) }
-    /// While drawing on the screen, the buttons are always the same.
-    static func whileDrawing(_ a: Action) -> Place {
-        let s = G12Core.Settings.inkSet
-        return find(a, tablet: s.tabletButtons, hold: s.holdButtons, pen: s.penButtons) ?? Place(slot: 0, holds: false)
+    /// While drawing on the screen, the buttons are the same above every app.
+    func whileDrawing(_ a: Action) -> Place {
+        let s = settings.inkButtons
+        return Self.find(a, tablet: s.tabletButtons, hold: s.holdButtons, pen: s.penButtons) ?? Place(slot: 0, holds: false)
     }
 }
 
@@ -54,16 +61,15 @@ struct ButtonFinder {
 extension Lesson {
     static func all(for s: G12Core.Settings) -> [Lesson] {
         let f = ButtonFinder(s)
-        let start = f.find(.drawOnScreen)
-        return [connect, pen(f), buttons(f), apps(s), fine(f), draw(f), straight(f), wheel, shapes, health].map { l in
+        return [connect, pen(f), buttons(f), apps(s), fine(f), draw(f), straight(f), wheel(f), shapes, health].map { l in
             var l = l
             l.film.letVoiceEnd(pause: 0.5)
-            guard [.straight, .wheel, .shape].contains(l.attempt) else { return l }
-            // These work only while drawing, so the person must know how to start it.
-            if let start { l.attemptText = l.attemptText.replacingOccurrences(of: "Start drawing", with: "Start drawing (\(start.order.lowercased()))") } else { l.attempt = nil }
+            (l.steps, l.missing) = PracticePlan.steps(l.id, f)
             return l
         }
     }
+    /// Only the page, with no film.
+    static let free = Lesson(id: "free", title: "Free Practice", symbol: "pencil.and.outline", film: Film())
 
     private static let drawingGroup = "Drawing on the screen", everywhere = "All other apps"
 
@@ -117,7 +123,7 @@ extension Lesson {
                     }.padding(24).frame(width: 420, height: 210).background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 14)).offset(x: 170, y: 140)
                 }
             })
-        }, attempt: .ready, attemptText: "Connect the tablet and allow both permissions.")
+        })
     }()
 
     private static func permission(_ name: String, _ use: String, _ on: Bool) -> some View {
@@ -157,7 +163,7 @@ extension Lesson {
                         .offset(x: p.pen.x + 22, y: p.pen.y + 24)
                 }
             })
-        }, attempt: .tap, attemptText: "Tap in this window with the pen.")
+        })
     }
 
     private static func buttons(_ b: ButtonFinder) -> Lesson {
@@ -178,7 +184,7 @@ extension Lesson {
             AnyView(ZStack(alignment: .topLeading) {
                 if p.time >= p.film.time(of: "map") ?? .infinity { MapCard(icon: nil, app: "Your buttons", group: everywhere, problem: nil, set: set, pressed: []).offset(x: 175, y: 38) }
             })
-        }, attempt: .button, attemptText: "Press any button on the tablet.")
+        })
     }
 
     private static func apps(_ s: G12Core.Settings) -> Lesson {
@@ -232,13 +238,12 @@ extension Lesson {
             f.wait(1.2); f.move(to: start, 0.5); f.add(.fine(false))
         }
         f.wait(1.2)
-        return Lesson(id: "fine", title: "Hold for More", symbol: "hand.tap", film: f, content: { _ in AnyView(Desk(lines: false)) },
-                      attempt: own == nil ? nil : .fine, attemptText: "\(place.order), and move the pen.")
+        return Lesson(id: "fine", title: "Hold for More", symbol: "hand.tap", film: f, content: { _ in AnyView(Desk(lines: false)) })
     }
 
     private static func draw(_ b: ButtonFinder) -> Lesson {
         let own = b.find(.drawOnScreen), place = own ?? .init(slot: 1, holds: true)
-        let blue = ButtonFinder.whileDrawing(.ink(.blue)), undo = ButtonFinder.whileDrawing(.ink(.undo)), done = ButtonFinder.whileDrawing(.drawOnScreen)
+        let blue = b.whileDrawing(.ink(.blue)), undo = b.whileDrawing(.ink(.undo)), done = b.whileDrawing(.drawOnScreen)
         var f = Film()
         if own == nil { f.say("Draw on top of any app. First give “Draw on Screen” to a button in Settings, Buttons.") }
         else { f.say("Draw on top of any app. \(place.order).", voice: "Draw on top of any app. \(place.spoken).") }
@@ -252,12 +257,11 @@ extension Lesson {
         f.press(undo.slot, "Press \(undo.name)"); f.add(.ink(.undo)); f.add(.hint(undo.slot, .ink(.undo), drawingGroup)); f.wait(2)
         f.say("When you are done, \(done.order.lowercased()). The drawing goes away."); f.wait(0.7)
         f.press(done.slot, "Press \(done.name)"); f.add(.drawing(false)); f.wait(2.2)
-        return Lesson(id: "draw", title: "Draw on the Screen", symbol: "scribble.variable", film: f, attempt: own == nil ? nil : .draw,
-                      attemptText: "\(place.order), draw something, then press \(done.name) to end.")
+        return Lesson(id: "draw", title: "Draw on the Screen", symbol: "scribble.variable", film: f)
     }
 
     private static func straight(_ b: ButtonFinder) -> Lesson {
-        let place = ButtonFinder.whileDrawing(.straightLine)
+        let place = b.whileDrawing(.straightLine)
         let groups = b.settings.profiles.filter { p in b.settings.resolved(for: p.apps.first).holdButtons[place.slot] == .straightLine && !p.apps.isEmpty }.map(\.name)
         var f = Film()
         f.add(.drawing(true)); f.say("A line by hand is never quite straight.")
@@ -271,43 +275,44 @@ extension Lesson {
         }
         if !groups.isEmpty { f.say("It also works in these app groups: \(groups.joined(separator: ", ")).", voice: "It also works in the app groups shown here.") }
         f.wait(2.4)
-        return Lesson(id: "straight", title: "Straight Lines", symbol: "line.diagonal", film: f, content: { _ in AnyView(Desk(lines: false)) }, attempt: .straight,
-                      attemptText: "Start drawing, hold \(place.name), and write a line.")
+        return Lesson(id: "straight", title: "Straight Lines", symbol: "line.diagonal", film: f, content: { _ in AnyView(Desk(lines: false)) })
     }
 
-    private static let wheel: Lesson = {
-        let center = CGPoint(x: 400, y: 262), name = ButtonFinder.name(102)
-        func at(_ r: Double, _ degrees: Double) -> CGPoint { let a = degrees * .pi / 180; return CGPoint(x: center.x + r * sin(a), y: center.y - r * cos(a)) }
-        func item(_ g: Int, _ c: InkCommand) -> CGPoint { at(118, Wheel.angle(group: g, item: Wheel.groups[g].items.firstIndex(of: .ink(c)))) }
-        func group(_ title: String) -> Int { Wheel.groups.firstIndex { $0.title == title } ?? 0 }
-        let color = group("Color"), width = group("Width"), shape = group("Shape")
+    private static func wheel(_ b: ButtonFinder) -> Lesson {
+        let setup = b.settings.wheel, slot = setup.button, name = ButtonFinder.name(slot), hold = "Hold \(name)", center = CGPoint(x: 400, y: 262)
+        let picks = WheelPicks(setup)
         var f = Film()
+        f.wheel.groups = setup.groups
+        let w = f.wheel
+        func at(_ r: Double, _ degrees: Double) -> CGPoint { let a = degrees * .pi / 180; return CGPoint(x: center.x + r * sin(a), y: center.y - r * cos(a)) }
+        func item(_ p: WheelPicks.Pick) -> CGPoint { at(118, w.angle(group: p.group, item: p.item)) }
         f.add(.drawing(true)); f.say("The wheel has every tool in one place. It works while you draw on the screen.")
         f.draw(1.3, loops(90, 140, width: 190, height: 46)); f.move(to: center, 0.7)
-        f.say("Hold the upper pen button. The pen can stay in the air.")
-        f.hold(102, "Hold \(name)") { f in
+        f.say("\(hold). The pen can stay in the air.", voice: slot == 102 ? nil : "Hold the button shown here. The pen can stay in the air.")
+        f.hold(slot, hold) { f in
             f.add(.wheel(true)); f.wait(1.8)
-            f.say("Move to a group, then out to an item."); f.move(to: at(50, Wheel.angle(group: color)), 0.6); f.wait(0.9)
-            f.move(to: item(color, .green), 0.8); f.wait(0.9)
+            f.say("Move to a group, then out to an item."); f.move(to: at(50, w.angle(group: picks.first.group)), 0.6); f.wait(0.9)
+            f.move(to: item(picks.first), 0.8); f.wait(0.9)
             f.say("Release the button to choose it."); f.wait(0.6); f.add(.wheel(false))
         }
         f.wait(0.4); f.draw(1.2, loops(90, 250, width: 170, height: 46)); f.wait(0.3); f.move(to: center, 0.7)
-        f.say("Wrong group? Go round the inner ring to another one.")
-        f.hold(102, "Hold \(name)") { f in
-            f.add(.wheel(true)); f.wait(0.5); f.move(to: at(50, 0), 0.4); f.wait(0.6)
-            let end = Wheel.angle(group: width) - 360
-            f.glide(1.8) { at(50, end * $0) }; f.wait(0.7)
-            f.move(to: item(width, .extraThick), 0.7); f.wait(0.7); f.add(.wheel(false))
+        if let second = picks.second {
+            f.say("Wrong group? Go round the inner ring to another one.")
+            let from = w.angle(group: w.groups.indices.first { $0 != second.group } ?? 0), way = (w.angle(group: second.group) - from).remainder(dividingBy: 360)
+            f.hold(slot, hold) { f in
+                f.add(.wheel(true)); f.wait(0.5); f.move(to: at(50, from), 0.4); f.wait(0.6)
+                f.glide(1.8) { at(50, from + way * $0) }; f.wait(0.7)
+                f.move(to: item(second), 0.7); f.wait(0.7); f.add(.wheel(false))
+            }
+            f.wait(0.3); f.draw(1.2, loops(90, 370, width: 170, height: 46)); f.wait(0.3); f.move(to: center, 0.7)
         }
-        f.wait(0.3); f.draw(1.2, loops(90, 370, width: 170, height: 46)); f.wait(0.3); f.move(to: center, 0.7)
         f.say("To choose nothing, go back to the center and release.")
-        f.hold(102, "Hold \(name)") { f in
-            f.add(.wheel(true)); f.wait(0.4); f.move(to: at(50, Wheel.angle(group: shape)), 0.5); f.wait(0.8); f.move(to: center, 0.6); f.wait(0.8); f.add(.wheel(false))
+        f.hold(slot, hold) { f in
+            f.add(.wheel(true)); f.wait(0.4); f.move(to: at(50, w.angle(group: min(2, w.groups.count - 1))), 0.5); f.wait(0.8); f.move(to: center, 0.6); f.wait(0.8); f.add(.wheel(false))
         }
         f.wait(1.2)
-        return Lesson(id: "wheel", title: "The Wheel", symbol: "circle.hexagongrid", film: f, content: { _ in AnyView(Desk(lines: false)) }, attempt: .wheel,
-                      attemptText: "Start drawing, hold \(name), and choose a color.")
-    }()
+        return Lesson(id: "wheel", title: "The Wheel", symbol: "circle.hexagongrid", film: f, content: { _ in AnyView(Desk(lines: false)) })
+    }
 
     private static let shapes: Lesson = {
         var f = Film()
@@ -326,8 +331,7 @@ extension Lesson {
             return CGPoint(x: p.x + (q.x - p.x) * w, y: p.y + (q.y - p.y) * w)
         }
         f.wait(0.6); f.say("Do not hold still, and your drawing stays as it is."); f.wait(2.6)
-        return Lesson(id: "shapes", title: "Clean Shapes", symbol: "square.on.circle", film: f, content: { _ in AnyView(Desk(lines: false)) }, attempt: .shape,
-                      attemptText: "Start drawing, draw a circle, and hold the pen still at its end.")
+        return Lesson(id: "shapes", title: "Clean Shapes", symbol: "square.on.circle", film: f, content: { _ in AnyView(Desk(lines: false)) })
     }()
 
     private static let health: Lesson = {

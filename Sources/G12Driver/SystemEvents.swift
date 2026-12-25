@@ -6,6 +6,8 @@ final class SystemEvents: EventSink {
     private let source = CGEventSource(stateID: .hidSystemState)
     private let deviceID: Int64 = 0x81
     var onNextScreen: (() -> Void)?
+    /// Marks each key that comes from the tablet, so the tutorial can tell it from the real keyboard.
+    static let mark: Int64 = 0x08F26811
     private var rest = CGPoint.zero // scroll events take whole points only
 
     func proximity(entering: Bool, at p: CGPoint) {
@@ -60,6 +62,7 @@ final class SystemEvents: EventSink {
     func key(code: UInt16, flags: UInt64, down: Bool) {
         guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
         e.flags = CGEventFlags(rawValue: flags)
+        e.setIntegerValueField(.eventSourceUserData, value: Self.mark)
         e.post(tap: .cghidEventTap)
     }
 

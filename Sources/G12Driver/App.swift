@@ -63,6 +63,7 @@ struct SettingsView: View {
         TabView(selection: $model.tab) {
             general.tabItem { Label("General", systemImage: "gearshape") }.tag(Model.Tab.general)
             buttons.tabItem { Label("Buttons", systemImage: "button.programmable") }.tag(Model.Tab.buttons)
+            WheelSettingsView(model: model).tabItem { Label("Wheel", systemImage: "circle.hexagongrid") }.tag(Model.Tab.wheel)
             area.tabItem { Label("Area", systemImage: "rectangle.dashed") }.tag(Model.Tab.area)
             pen.tabItem { Label("Pen", systemImage: "pencil.tip") }.tag(Model.Tab.pen)
             HealthView(model: model).tabItem { Label("Health", systemImage: "waveform.path.ecg") }.tag(Model.Tab.health)
@@ -79,14 +80,14 @@ struct SettingsView: View {
                 Toggle("Start at login", isOn: Binding(get: { model.startsAtLogin }, set: { model.setStartsAtLogin($0) }))
             }
             Section {
-                LabeledContent { Button("Open Tutorial") { model.openTutorial() } } label: { Text("Tutorial"); Text("short films of each feature, and you try it with the pen") }
+                LabeledContent { Button("Open Tutorial") { model.openTutorial() } } label: { Text("Tutorial"); Text("short films of each feature, and a page to practice with the pen") }
             }
             Section {
                 Toggle("Show button names on the screen", isOn: $model.settings.showsNames)
             } footer: { Note("When you press a tablet button, its name appears for a moment at the bottom of the screen. To see all buttons, point at the pen icon in the menu bar. If the app hides the menu bar, as OpenBoard does, push the pointer against the top edge of the screen.") }
             Section {
                 LabeledContent("Draw on top of any app", value: "Hold row 1, right")
-            } footer: { Note("The pen then draws on a clear sheet, and the app below gets nothing from it. The tablet buttons become drawing tools. Hold the upper pen button to open the wheel: move to a group, then to an item, and release. Move around the first ring to change the group, or go back to the center to choose nothing. Hold the pen still at the end of a rough line, arrow, box or circle to make it clean. Press the bottom right button when you are done.") }
+            } footer: { Note("The pen then draws on a clear sheet, and the app below gets nothing from it. The tablet buttons become drawing tools. Hold \(ButtonFinder.name(model.settings.wheel.button)) to open the wheel: move to a group, then to an item, and release. Move around the first ring to change the group, or go back to the center to choose nothing. Hold the pen still at the end of a rough line, arrow, box or circle to make it clean. Press the bottom right button when you are done.") }
             Section("Permissions") {
                 permission("Accessibility", model.trusted, "moves the cursor and presses keys")
                 permission("Input Monitoring", model.canRead, "reads the tablet")
