@@ -130,15 +130,19 @@ final class InkView: NSView {
         if alpha < 1 { c.endTransparencyLayer(); c.restoreGState() }
     }
 
+    static func label(_ sheet: InkSheet) -> String {
+        let tool = switch sheet.tool { case .pen: "Pen"; case .marker: "Marker"; case .fading: "Fading Ink"; case .eraser: "Eraser" }
+        let shape = switch sheet.shape { case nil: ""; case .line: ", Line"; case .arrow: ", Arrow"; case .box: ", Box"; case .circle: ", Circle" }
+        return "Drawing: \(tool)\(sheet.tool == .eraser ? "" : shape)"
+    }
+    static func isLight(_ c: InkColor) -> Bool { c == .white || c == .yellow }
+
     /// A frame in the current color and a small label, so it is always clear that drawing is on.
     private func drawFrame(_ dirty: NSRect) {
         let area = screen.offsetBy(dx: -origin.x, dy: -origin.y)
         Self.color(sheet.color).withAlphaComponent(0.9).setStroke()
         let frame = NSBezierPath(rect: area.insetBy(dx: 1.5, dy: 1.5)); frame.lineWidth = 3; frame.stroke()
-        let tool = switch sheet.tool { case .pen: "Pen"; case .marker: "Marker"; case .fading: "Fading Ink"; case .eraser: "Eraser" }
-        let shape = switch sheet.shape { case nil: ""; case .line: ", Line"; case .arrow: ", Arrow"; case .box: ", Box"; case .circle: ", Circle" }
-        let onLight = sheet.color == .white || sheet.color == .yellow
-        let text = NSAttributedString(string: "Drawing: \(tool)\(sheet.tool == .eraser ? "" : shape)", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: onLight ? NSColor.black : NSColor.white])
+        let text = NSAttributedString(string: Self.label(sheet), attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Self.isLight(sheet.color) ? NSColor.black : NSColor.white])
         let size = text.size(), box = NSRect(x: area.maxX - size.width - 32, y: area.maxY - size.height - 22, width: size.width + 20, height: size.height + 10)
         guard box.intersects(dirty) else { return }
         Self.color(sheet.color).setFill(); NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()

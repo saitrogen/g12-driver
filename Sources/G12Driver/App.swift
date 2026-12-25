@@ -5,6 +5,7 @@ import G12Core
 enum Main {
     static func main() {
         if Recovery.isGuard { Recovery.runGuard() }
+        if TutorialPreview.isWanted { MainActor.assumeIsolated { TutorialPreview.run() } }
         G12App.main()
     }
 }
@@ -28,9 +29,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         terminate?.setEventHandler { NSApp.terminate(nil) }
         terminate?.resume()
+        if !Tutorial.wasSeen, Recovery.count == 0 { model.openTutorial() }
+        if CommandLine.arguments.contains("--update") { model.updater.check(asks: false) }
     }
     /// The user opens the app again from Finder.
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { StatusItem.openSettings(); return false }
+}
+
+struct UpdateRow: View {
+    @ObservedObject var updater: Updater
+    var body: some View { Button(updater.activity ?? "Check for Updates…") { updater.check() }.disabled(updater.activity != nil) }
 }
 
 /// One button for each problem that the user can fix.
@@ -71,6 +79,9 @@ struct SettingsView: View {
                 Toggle("Start at login", isOn: Binding(get: { model.startsAtLogin }, set: { model.setStartsAtLogin($0) }))
             }
             Section {
+                LabeledContent { Button("Open Tutorial") { model.openTutorial() } } label: { Text("Tutorial"); Text("short films of each feature, and you try it with the pen") }
+            }
+            Section {
                 Toggle("Show button names on the screen", isOn: $model.settings.showsNames)
             } footer: { Note("When you press a tablet button, its name appears for a moment at the bottom of the screen. To see all buttons, point at the pen icon in the menu bar. If the app hides the menu bar, as OpenBoard does, push the pointer against the top edge of the screen.") }
             Section {
@@ -85,6 +96,7 @@ struct SettingsView: View {
             }
             Section {
                 LabeledContent("Version", value: Model.version)
+                UpdateRow(updater: model.updater)
                 Button("Show Log") { model.showLog() }
             }
             if let m = model.message { Text(m).foregroundStyle(.red) }

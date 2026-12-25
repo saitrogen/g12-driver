@@ -44,6 +44,7 @@ final class WheelOverlay {
 final class WheelState: ObservableObject {
     @Published var wheel: Wheel?
     var sheet = InkSheet()
+    init(wheel: Wheel? = nil, sheet: InkSheet = InkSheet()) { self.wheel = wheel; self.sheet = sheet }
 }
 
 struct WheelView: View {

@@ -20,7 +20,7 @@ final class Model: ObservableObject {
     @Published private(set) var startsAtLogin = false
     @Published private(set) var health = Tablet.Health()
     @Published private(set) var calibrating = false
-    @Published var paused = false { didSet { apply() } }
+    @Published var paused = false { didSet { apply(); tellTutorial() } }
     @Published private(set) var message: String?
 
     enum Tab { case general, buttons, area, pen, health }
@@ -31,6 +31,8 @@ final class Model: ObservableObject {
     private let guides = GuideOverlay()
     private let ink = InkOverlay()
     private let wheel = WheelOverlay()
+    private let tutorial = Tutorial()
+    private(set) lazy var updater = Updater { [weak self] in self?.restart() }
     /// The pen draws on the clear sheet.
     @Published private(set) var drawing = false
     @Published private(set) var frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -44,18 +46,18 @@ final class Model: ObservableObject {
         tablet = Tablet(settings: s, mapping: Mapping(settings: s, screen: Self.bounds(s)))
         tablet.onConnection = { [weak self] c in MainActor.assumeIsolated { self?.connected = c; self?.refresh(); if !c { self?.endDrawingIfGone() } } }
         tablet.onOpenError = { [weak self] f in MainActor.assumeIsolated { self?.openFailed = f; self?.refresh() } }
-        tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.pressed = p } }
+        tablet.onPressed = { [weak self] p in MainActor.assumeIsolated { self?.pressed = p; self?.tutorial.saw(.pressed(p)) } }
         tablet.onAction = { [weak self] slot, a in
             MainActor.assumeIsolated {
                 guard let self, self.settings.showsNames else { return }
                 self.hint.show(slot: slot, action: a, group: self.groupName)
             }
         }
-        tablet.onGuide = { [guides] g in MainActor.assumeIsolated { guides.show(g) } }
+        tablet.onGuide = { [guides, tutorial] g in MainActor.assumeIsolated { guides.show(g); tutorial.saw(.guide(g)) } }
         tablet.onDrawing = { [weak self] on in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.drawing = on
+                self.drawing = on; self.tutorial.saw(.drawing(on))
                 if on { self.ink.start(on: Self.bounds(self.settings)); self.wheel.prepare() } else {
                     if self.ink.shown > 0 { Log.write(String(format: "Drawing on the screen: %d changes shown, %d late, longest wait %.0f ms", self.ink.shown, self.ink.late, self.ink.longest * 1000)) }
                     self.ink.stop(); self.wheel.close()
@@ -63,8 +65,8 @@ final class Model: ObservableObject {
                 self.apply()
             }
         }
-        tablet.onInk = { [weak self] s, t in MainActor.assumeIsolated { if let self, self.drawing { self.ink.show(s, time: t) } } }
-        tablet.onWheel = { [weak self] w in MainActor.assumeIsolated { if let self { self.wheel.show(self.drawing ? w : nil, sheet: self.ink.sheet) } } }
+        tablet.onInk = { [weak self] s, t in MainActor.assumeIsolated { if let self, self.drawing { self.ink.show(s, time: t); self.tutorial.saw(.ink(s)) } } }
+        tablet.onWheel = { [weak self] w in MainActor.assumeIsolated { if let self { self.wheel.show(self.drawing ? w : nil, sheet: self.ink.sheet); self.tutorial.saw(.wheel(w)) } } }
         tablet.onNextScreen = { [weak self] in MainActor.assumeIsolated { self?.useNextScreen() } }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
@@ -113,6 +115,7 @@ final class Model: ObservableObject {
         if r != canRead { canRead = r }
         if openFailed && canRead { openFailed = false; tablet.reopen() }
         if status != lastStatus { lastStatus = status; Log.write("Status: \(status)") }
+        tellTutorial()
         // Notifications report most changes. The timer is only for the rest: often while something is wrong, else seldom.
         let fine = trusted && canRead && !openFailed, wait = fine ? 60.0 : 2.0
         if timer?.timeInterval != wait {
@@ -121,6 +124,9 @@ final class Model: ObservableObject {
             timer?.tolerance = wait / 4
         }
     }
+
+    func openTutorial() { tutorial.open(settings: settings, model: self); apply() }
+    private func tellTutorial() { if working { tutorial.saw(.ready) } else { tutorial.tabletIsGone() } }
 
     /// Asking macOS for this is slow, so only the settings window does it.
     func readStartsAtLogin() { startsAtLogin = SMAppService.mainApp.status == .enabled }
@@ -157,7 +163,7 @@ final class Model: ObservableObject {
     }
 
     /// In the Buttons tab, a pressed button lights up in the picture and does nothing else.
-    private var identifying: Bool { tab == .buttons && frontApp == Bundle.main.bundleIdentifier && !drawing }
+    private var identifying: Bool { tab == .buttons && frontApp == Bundle.main.bundleIdentifier && !drawing && !tutorial.isOpen }
     var needsRestart: Bool { !trusted || !canRead || openFailed }
     private var front: NSRunningApplication? { frontApp.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first } }
     var frontName: String { front?.localizedName ?? "No app" }
@@ -262,7 +268,7 @@ final class Model: ObservableObject {
 
     // MARK: Settings file
 
-    private static func load() -> Settings {
+    static func load() -> Settings {
         guard let d = try? Data(contentsOf: file) else { return Settings() }
         if let s = try? JSONDecoder().decode(Settings.self, from: d) { return s }
         Log.write("The settings file is not readable. A copy is kept as settings.bad.json.")

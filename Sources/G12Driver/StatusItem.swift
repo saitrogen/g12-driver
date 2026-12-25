@@ -93,6 +93,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if model.drawing { add("Stop Drawing") { $0.stopDrawing() } }
         add("Show Button Names", on: model.settings.showsNames) { $0.settings.showsNames.toggle() }
         add("Pause", on: model.paused) { $0.paused.toggle() }
+        add("Tutorial…") { $0.openTutorial() }
+        if let doing = model.updater.activity { menu.addItem(withTitle: doing, action: nil, keyEquivalent: "").isEnabled = false }
+        else { add("Check for Updates…") { $0.updater.check() } }
         add("Settings…", key: ",") { _ in Self.openSettings() }
         menu.addItem(.separator())
         add("Quit G12 Driver", key: "q") { _ in NSApp.terminate(nil) }
@@ -118,16 +121,27 @@ final class StatusItem: NSObject, NSMenuDelegate {
 struct ButtonMap: View {
     @ObservedObject var model: Model
     var body: some View {
-        let s = model.buttons
+        MapCard(icon: model.frontIcon, app: model.frontName, group: model.groupName, problem: model.working ? nil : model.status, set: model.buttons, pressed: model.pressed, drawing: model.drawing)
+    }
+}
+
+/// The picture of the tablet with a title. The tutorial shows it too.
+struct MapCard: View {
+    let icon: NSImage?, app: String, group: String
+    /// Why the tablet does not work. nil = it works.
+    let problem: String?
+    let set: G12Core.Settings.ButtonSet, pressed: Set<Int>
+    var drawing = false
+    var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 8) {
-                if let icon = model.frontIcon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
-                Text(model.frontName).font(.headline)
-                Text(model.groupName).font(.callout).foregroundStyle(.white.opacity(0.6))
+                if let icon { Image(nsImage: icon).resizable().frame(width: 24, height: 24) }
+                Text(app).font(.headline)
+                Text(group).font(.callout).foregroundStyle(.white.opacity(0.6))
                 Spacer()
-                if !model.working { Text(model.status).font(.callout).foregroundStyle(.orange) }
+                if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
             }
-            TabletPicture(action: { $0 > 100 ? s.penButtons[$0 - 101] : s.tabletButtons[$0] }, hold: { s.holdButtons[$0] }, pressed: model.pressed, selected: .constant(-1), drawing: model.drawing)
+            TabletPicture(action: { $0 > 100 ? set.penButtons[$0 - 101] : set.tabletButtons[$0] }, hold: { set.holdButtons[$0] }, pressed: pressed, selected: .constant(-1), drawing: drawing)
         }
         .foregroundStyle(.white)
         .frame(width: 580).padding(16)
